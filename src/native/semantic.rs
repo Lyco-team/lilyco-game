@@ -35,9 +35,16 @@ pub enum Action {
     Cancel {
         window: String,
     },
+    Focus {
+        window: String,
+        option: String,
+    },
     SetNumber {
         window: String,
-        value: u32,
+        value: i32,
+    },
+    Invoke {
+        control: String,
     },
     EnterText {
         text: String,
@@ -49,8 +56,25 @@ pub struct Observation {
     pub state: Snapshot,
     pub actions: Vec<String>,
     pub windows: Vec<WindowState>,
+    pub controls: Vec<Control>,
+    pub dialogue: Option<Dialogue>,
+    pub battle: Option<Battle>,
     pub world: Option<World>,
     pub party: Option<Party>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Dialogue {
+    pub text: String,
+    pub choices: Vec<String>,
+    pub can_advance: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Battle {
+    pub phase: Option<String>,
+    pub actor_id: Option<u32>,
+    pub log: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -83,19 +107,29 @@ pub struct WindowState {
     pub can_cancel: bool,
     pub number: Option<NumberState>,
     pub options: Vec<WindowOption>,
+    pub total: usize,
+    pub next: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Control {
+    pub id: String,
+    pub target: String,
+    pub code: String,
+    pub label: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct NumberState {
-    pub minimum: u32,
-    pub maximum: u32,
-    pub value: u32,
+    pub minimum: i32,
+    pub maximum: i32,
+    pub value: i32,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct WindowOption {
     pub id: String,
-    pub index: u16,
+    pub index: usize,
     pub label: String,
     pub code: Option<String>,
     pub object_id: Option<u32>,
@@ -154,6 +188,7 @@ pub struct Item {
 pub struct ActionResult {
     pub accepted: bool,
     pub reason: Option<String>,
+    pub settling: bool,
     pub observation: Observation,
 }
 
@@ -198,6 +233,38 @@ pub fn act(engine: &Engine, action: Action) -> Result<ActionResult, Failure> {
 
 pub fn catalog(engine: &Engine, query: CatalogQuery) -> Result<MethodCatalog, Failure> {
     engine.semantic("catalog", query)
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SceneInventory {
+    pub scenes: Vec<Scene>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Scene {
+    pub name: String,
+    pub family: String,
+    pub active: bool,
+}
+
+pub fn scenes(engine: &Engine) -> Result<SceneInventory, Failure> {
+    engine.semantic("scenes", ())
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowQuery {
+    pub window: String,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct WindowResult {
+    pub window: Option<WindowState>,
+}
+
+pub fn window(engine: &Engine, query: WindowQuery) -> Result<WindowResult, Failure> {
+    engine.semantic("window", query)
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
