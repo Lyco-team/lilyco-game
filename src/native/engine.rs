@@ -17,6 +17,7 @@ use super::model::{Key, Settings, Snapshot, Step};
 
 const HOOK: &str = include_str!("../../engine/bridge.rb");
 const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
+const SCENE_CONTROLS: &str = include_str!("../../engine/scene_controls.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -201,7 +202,7 @@ impl Engine {
         key: &str,
         payload: impl Serialize,
     ) -> Result<R, Failure> {
-        if self.status()?.semantic_version < 2 {
+        if self.status()?.semantic_version < 3 {
             return Err(Failure::Config(
                 "restart the managed game to load its semantic bridge",
             ));
@@ -279,6 +280,8 @@ impl Engine {
         fs::write(&bridge, HOOK)?;
         let semantic = self.session().join("semantic.rb");
         fs::write(&semantic, SEMANTIC)?;
+        let controls = self.session().join("scene_controls.rb");
+        fs::write(&controls, SCENE_CONTROLS)?;
         let preload = ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
             .map(|name| engine.join("scripts/preload").join(name));
         let rtp = fs::canonicalize(&self.0.game.rtp)?;
@@ -286,7 +289,7 @@ impl Engine {
             &self.session().join("mkxp.json"),
             &json!({
                 "gameFolder": game, "rgssVersion": 3, "renderer": 2, "RTP": [rtp],
-                "preloadScript": preload, "postloadScript": [bridge, semantic],
+                "preloadScript": preload, "postloadScript": [bridge, semantic, controls],
                 "dataPathOrg": "Lilyco", "dataPathApp": "BlackSouls"
             }),
         )?;

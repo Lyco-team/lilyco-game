@@ -10,19 +10,24 @@ module LilycoBlackSouls
   }.freeze
 
   def self.tick
-    return if @inside_tick
+    frame = Graphics.frame_count
+    return if @last_frame == frame
+    @last_frame = frame
 
-    begin
-      @inside_tick = true
-      @frame = (@frame || 0) + 1
-      advance
-      take_request unless @active
-      publish('state.json', snapshot) if @frame % 12 == 1
-    rescue SystemCallError, RuntimeError => error
-      warn("[lilyco] #{error.message}")
-    ensure
-      @inside_tick = false
-    end
+    # Some native handlers run their own modal loop. Keep serving its frames.
+    answer_modal_action if @pending_action
+    advance
+    take_request unless @active
+    publish('state.json', snapshot) if frame % 12 == 1
+  rescue SystemCallError, RuntimeError => error
+    warn("[lilyco] #{error.message}")
+  end
+
+  def self.answer_modal_action
+    pending = @pending_action
+    @pending_action = nil
+    reply(pending[:id], Semantic.result(nil, settling: true))
+    pending[:answered] = true
   end
 
   def self.advance
@@ -45,7 +50,7 @@ module LilycoBlackSouls
     File.delete(path)
     return unless request['id'].is_a?(String)
 
-    if %w[observe act catalog flags route event].include?(request['key'])
+    if %w[observe act catalog flags route event scenes window].include?(request['key'])
       handle_semantic(request)
       return
     end
@@ -75,18 +80,41 @@ module LilycoBlackSouls
   def self.handle_semantic(request)
     value = case request['key']
     when 'observe' then Semantic.observation
-    when 'act' then Semantic.act(request.fetch('payload'))
+    when 'act'
+      pending = { id: request.fetch('id'), answered: false }
+      @pending_action = pending
+      result = Semantic.act(request.fetch('payload'))
+      return if pending[:answered]
+      result
     when 'catalog' then Semantic.catalog(request.fetch('payload'))
     when 'flags' then Semantic.flags(request.fetch('payload'))
     when 'route' then Semantic.route(request.fetch('payload'))
     when 'event' then { 'event' => Semantic.event_commands(request.fetch('payload')) }
+    when 'scenes' then Semantic.scene_inventory
+    when 'window' then { 'window' => Semantic.window_page(request.fetch('payload')) }
     end
-    state = snapshot
-    publish('state.json', state)
-    publish('reply.json', { 'id' => request.fetch('id'), 'state' => state, 'value' => value })
+    reply(request.fetch('id'), value)
   rescue StandardError => error
     warn("[lilyco] semantic bridge: #{error.class}: #{error.message} at #{error.backtrace&.first}")
-    publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot, 'error' => 'The semantic bridge could not read or act on this scene' })
+    unless pending && pending[:answered]
+      publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot, 'error' => 'The semantic bridge could not read or act on this scene' })
+    end
+  ensure
+    @pending_action = nil if pending && @pending_action.equal?(pending)
+  end
+
+  def self.reply(id, value)
+    state = snapshot
+    publish('state.json', state)
+    publish('reply.json', { 'id' => id, 'state' => state, 'value' => value })
+  end
+
+  def self.with_pulse(button)
+    previous = @scoped_button
+    @scoped_button = button
+    yield
+  ensure
+    @scoped_button = previous
   end
 
   def self.submit_name(text)
@@ -94,6 +122,7 @@ module LilycoBlackSouls
     return 'The game is not accepting a name' unless scene.is_a?(Scene_Name)
 
     edit = scene.instance_variable_get(:@edit_window)
+    return 'The name editor is still opening' unless edit && !edit.disposed?
     max = scene.instance_variable_get(:@max_char)
     unless text.is_a?(String) && text.length.between?(1, max)
       return 'The name is too long for this game'
@@ -134,12 +163,17 @@ module LilycoBlackSouls
     end
   end
 
+  def self.input?(button, mode)
+    return pressed?(button, mode) || yield unless @scoped_button
+    button == @scoped_button || (Input.const_defined?(@scoped_button) && button == Input.const_get(@scoped_button))
+  end
+
   def self.snapshot
     scene = SceneManager.scene
     name = scene ? scene.class.name : 'starting'
     limit = scene.instance_variable_get(:@max_char) if name == 'Scene_Name'
     {
-      'pid' => Process.pid, 'semantic_version' => 2, 'scene' => name, 'player' => (position if name == 'Scene_Map'),
+      'pid' => Process.pid, 'semantic_version' => 3, 'scene' => name, 'player' => (position if scene.is_a?(Scene_Map)),
       'ui' => { 'busy' => !!($game_message && $game_message.busy?),
                 'choice' => !!($game_message && $game_message.choice?),
                 'name_limit' => limit,
@@ -199,15 +233,15 @@ module Input
     end
 
     def press?(key)
-      LilycoBlackSouls.pressed?(key, :press) || lilyco_original_press?(key)
+      LilycoBlackSouls.input?(key, :press) { lilyco_original_press?(key) }
     end
 
     def trigger?(key)
-      LilycoBlackSouls.pressed?(key, :trigger) || lilyco_original_trigger?(key)
+      LilycoBlackSouls.input?(key, :trigger) { lilyco_original_trigger?(key) }
     end
 
     def repeat?(key)
-      LilycoBlackSouls.pressed?(key, :repeat) || lilyco_original_repeat?(key)
+      LilycoBlackSouls.input?(key, :repeat) { lilyco_original_repeat?(key) }
     end
 
     def dir4

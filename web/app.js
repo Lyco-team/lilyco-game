@@ -5,6 +5,9 @@ let dataOffset = null;
 let assetOffset = null;
 let assetQuery = "";
 const initialized = new Set();
+const windowPages = new Map();
+let lastObservation;
+let lastActions = "";
 
 async function api(path, input) {
   const headers = {Authorization: `Bearer ${token}`};
@@ -51,12 +54,35 @@ function showObservation(observation) {
 }
 
 const directions = {up: "向上移动", down: "向下移动", left: "向左移动", right: "向右移动"};
+const controlLabels = {
+  previous_actor: "上一角色或页", next_actor: "下一角色或页", switch_recipe_view: "切换配方视图",
+  battle_party_commands: "打开队伍指令", alternate_action: "更多操作", secondary_action: "次要操作",
+  next_status_page: "下一页状态", previous_status_page: "上一页状态", delete_character: "删除字符",
+  switch_battlers: "切换我方与敌方", next_history_page: "下一页记录", previous_history_page: "上一页记录",
+  reverse_history: "倒序查看", close_history: "关闭记录", return_to_title: "返回标题",
+  switch_shop_inventory: "切换商店库存", next_battle_detail: "切换战斗详情",
+  close_battle_detail: "关闭战斗详情", time_attack: "抓住下一次攻击时机",
+  next_shop_status_page: "下一页装备对比", switch_shop_comparison: "切换对比视图",
+  toggle_skill_seal: "切换技能启用状态"
+};
+
 function showActions(observation) {
   const root = byId("semantic-actions");
-  root.replaceChildren();
   const dialogue = byId("dialogue");
-  dialogue.textContent = observation?.world?.message || "";
+  dialogue.textContent = observation?.dialogue?.text || observation?.battle?.log?.at(-1) || "";
   dialogue.hidden = !dialogue.textContent;
+  lastObservation = observation;
+  for (const id of windowPages.keys()) {
+    if (!observation?.windows.some(window => window.id === id)) windowPages.delete(id);
+  }
+  const windows = observation?.windows.map(window => windowPages.get(window.id) || window);
+  const signature = JSON.stringify([
+    observation?.actions, observation?.state.player?.allowed, observation?.world?.events,
+    observation?.controls, windows
+  ]);
+  if (signature === lastActions) return;
+  lastActions = signature;
+  root.replaceChildren();
   if (!observation) {
     root.textContent = "启动游戏后显示当前可用操作";
     return;
@@ -76,33 +102,61 @@ function showActions(observation) {
       if (event.distance <= 1 && event.name) add(event.name, {action:"interact",event_id:event.id});
     }
   }
+  for (const control of observation.controls || []) {
+    add(controlLabels[control.code] || control.label, {action:"invoke", control:control.id});
+  }
   if (activity.childElementCount) root.append(activity);
-  for (const window of observation.windows) {
-    const group = document.createElement("div");
-    group.className = "actions";
-    group.setAttribute("aria-label", window.kind);
-    if (window.can_select) {
-      for (const option of window.options) {
-        const control = listItem(option.label, () => run("game/act", {action:"select",window:window.id,option:option.id}));
-        control.disabled = !option.enabled;
-        group.append(control);
-      }
-    }
-    if (window.can_cancel) group.append(listItem("返回", () => run("game/act", {action:"cancel",window:window.id})));
-    if (window.number) {
-      const field = document.createElement("input");
-      field.type = "number";
-      field.min = String(window.number.minimum);
-      field.max = String(window.number.maximum);
-      field.value = String(window.number.value);
-      field.setAttribute("aria-label", "数量");
-      group.append(field, listItem("设置数量", () => {
-        if (field.reportValidity()) void run("game/act", {action:"set_number",window:window.id,value:Number(field.value)});
-      }));
-    }
+  for (const window of windows) {
+    const group = showWindow(window);
     if (group.childElementCount) root.append(group);
   }
   if (!root.childElementCount) root.textContent = "等待游戏提供可执行操作";
+}
+
+function showWindow(window) {
+  const group = document.createElement("div");
+  group.className = "actions";
+  group.setAttribute("aria-label", window.kind);
+  for (const option of window.options) {
+    const control = listItem(option.label, () => {
+      if (window.kind === "Scene_Save" && option.code === "saved" && !confirm("覆盖这个存档？")) return;
+      void run("game/act", {
+        action: window.can_select ? "select" : "focus", window: window.id, option: option.id,
+        ...(window.kind === "Scene_Save" && option.code === "saved" ? {overwrite:true} : {})
+      });
+    });
+    control.disabled = !option.enabled;
+    if (!window.can_select) control.setAttribute("aria-pressed", String(window.selected === option.index));
+    group.append(control);
+  }
+  if (window.options[0]?.index > 0) group.append(listItem("第一页", () => showWindowPage(window.id, 0)));
+  if (window.next != null) group.append(listItem("更多选项", () => showWindowPage(window.id, window.next)));
+  if (window.can_cancel) group.append(listItem("返回", () => run("game/act", {action:"cancel",window:window.id})));
+  if (window.number) {
+    const field = document.createElement("input");
+    field.type = "number";
+    field.min = String(window.number.minimum);
+    field.max = String(window.number.maximum);
+    field.value = String(window.number.value);
+    const label = window.kind.endsWith("Window_VolConfig") ? "音量" : "数量";
+    field.setAttribute("aria-label", label);
+    group.append(field, listItem("设置" + label, () => {
+      if (field.reportValidity()) void run("game/act", {action:"set_number",window:window.id,value:Number(field.value)});
+    }));
+  }
+  return group;
+}
+
+async function showWindowPage(window, offset) {
+  try {
+    const result = await api("game/window?" + new URLSearchParams({window, offset}));
+    if (!result.window) return;
+    if (offset) windowPages.set(window, result.window);
+    else windowPages.delete(window);
+    showActions(lastObservation);
+  } catch (error) {
+    notify(error.message);
+  }
 }
 
 const reasons = {
@@ -133,8 +187,10 @@ async function run(path, input) {
       await history();
       notify(`${result.actions?.length || result.keys.length} 步 · ${reasons[result.reason] ?? result.reason}`);
     } else if (path === "game/act") {
+      windowPages.clear();
       showObservation(result.observation);
       notify(result.accepted ? "" : result.reason);
+      if (result.settling) setTimeout(refresh, 100);
     } else {
       showState(path === "stop" ? null : result);
       if (path === "stop") showActions(null);
@@ -232,7 +288,7 @@ document.querySelectorAll("[data-key]").forEach(button => button.addEventListene
 byId("refresh").addEventListener("click", refresh);
 byId("name-form").addEventListener("submit", event => {
   event.preventDefault();
-  void run("name", {name: new FormData(event.currentTarget).get("name")});
+  void run("game/act", {action:"enter_text",text:new FormData(event.currentTarget).get("name")});
 });
 byId("play").addEventListener("submit", event => {
   event.preventDefault();

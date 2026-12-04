@@ -271,10 +271,31 @@ fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dy
         blocking(move || semantic::observe(&reader))
     })?;
     let actor = engine.clone();
-    api.post_json(Operation::new("game-act", "Execute a semantic RGSS action; use game-observe to obtain current window IDs and option IDs"), "/api/game/act", move |input: semantic::Action| {
+    api.post_json(Operation::new("game-act", "Execute a native RGSS action using current window, option or control IDs from game-observe"), "/api/game/act", move |input: semantic::Action| {
         let actor = actor.clone();
         blocking(move || semantic::act(&actor, input))
     })?;
+    let scenes = engine.clone();
+    api.get(
+        Operation::new("game-scenes", "List the scenes loaded by the native game"),
+        "/api/game/scenes",
+        move || {
+            let scenes = scenes.clone();
+            blocking(move || semantic::scenes(&scenes))
+        },
+    )?;
+    let windows = engine.clone();
+    api.get_query(
+        Operation::new(
+            "game-window",
+            "Read a page of options for an active game window",
+        ),
+        "/api/game/window",
+        move |input: semantic::WindowQuery| {
+            let windows = windows.clone();
+            blocking(move || semantic::window(&windows, input))
+        },
+    )?;
     let pathfinder = engine.clone();
     api.get_query(
         Operation::new(

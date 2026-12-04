@@ -14,18 +14,22 @@ module LilycoBlackSouls
 
     def observation
       scene = SceneManager.scene
+      active = windows(scene)
+      commands = controls(scene, active).map(&:first)
       {
         'state' => LilycoBlackSouls.snapshot,
-        'actions' => actions(scene),
-        'windows' => observed_windows(scene),
+        'actions' => actions(scene, active, commands),
+        'windows' => observed_windows(scene, active),
+        'controls' => commands,
+        'dialogue' => dialogue_state,
+        'battle' => battle_state(scene),
         'world' => world(scene),
         'party' => party
       }
     end
 
-    def actions(scene)
+    def actions(scene, active, commands)
       result = []
-      active = windows(scene)
       if map_ready?(scene)
         result.concat(%w[move interact])
         result << 'open_menu' unless $game_system.menu_disabled
@@ -33,9 +37,11 @@ module LilycoBlackSouls
       result << 'advance_dialogue' if dialogue_ready?
       result << 'select' if active.any? { |_key, window| accepts_ok?(window) }
       result << 'cancel' if active.any? { |_key, window| accepts_cancel?(window) }
+      result << 'focus' if active.any? { |_key, window| option_count(window).positive? }
+      result << 'invoke' unless commands.empty?
       result.concat(%w[select cancel]) if file_scene?(scene)
       result << 'set_number' if active.any? { |_key, window| number_state(window) }
-      result << 'enter_text' if scene.is_a?(Scene_Name)
+      result << 'enter_text' if scene.is_a?(Scene_Name) && scene.instance_variable_get(:@edit_window)
       result
     end
 
@@ -46,14 +52,19 @@ module LilycoBlackSouls
       when 'interact' then interact(scene, action['event_id'])
       when 'open_menu' then open_menu(scene)
       when 'advance_dialogue' then advance_dialogue
-      when 'select', 'cancel', 'set_number' then file_scene?(scene) ? use_files(scene, action) : use_window(scene, action)
+      when 'invoke' then invoke(scene, action['control'])
+      when 'select', 'cancel', 'set_number', 'focus' then file_scene?(scene) ? use_files(scene, action) : use_window(scene, action)
       when 'enter_text' then LilycoBlackSouls.submit_name(action['text'])
       else 'Unknown semantic action'
       end
-      { 'accepted' => error.nil?, 'reason' => error, 'observation' => observation }
+      result(error)
     rescue StandardError => error
       warn("[lilyco] semantic action failed: #{error.class}: #{error.message}")
-      { 'accepted' => false, 'reason' => 'The running game rejected the action', 'observation' => observation }
+      result('The running game rejected the action')
+    end
+
+    def result(error, settling: false)
+      { 'accepted' => error.nil?, 'reason' => error, 'settling' => settling, 'observation' => observation }
     end
 
     def map_ready?(scene)
@@ -139,6 +150,19 @@ module LilycoBlackSouls
       @pause && !@pause.disposed? && !@ready_to_advance.equal?(@pause)
     end
 
+    def dialogue_state
+      return unless $game_message&.busy?
+      { 'text' => $game_message.all_text, 'choices' => $game_message.choices,
+        'can_advance' => !!dialogue_ready? }
+    end
+
+    def battle_state(scene)
+      return unless scene.is_a?(Scene_Battle) && defined?(BattleManager)
+      log = scene.instance_variable_get(:@log_window)&.instance_variable_get(:@lines)
+      { 'phase' => BattleManager.instance_variable_get(:@phase)&.to_s,
+        'actor_id' => BattleManager.actor&.id, 'log' => Array(log).last(12).map(&:to_s) }
+    end
+
     def take_dialogue(window)
       return false unless @ready_to_advance.equal?(window)
       @ready_to_advance = nil
@@ -150,25 +174,28 @@ module LilycoBlackSouls
         scene.instance_variable_get(:@savefile_windows).is_a?(Array)
     end
 
-    def observed_windows(scene)
-      found = windows(scene).map { |key, window| window_state(key, window) }
+    def observed_windows(scene, active)
+      found = active.map { |key, window| window_state(key, window) }
       found << file_state(scene) if file_scene?(scene)
       found
     end
 
-    def file_state(scene)
+    def file_state(scene, offset = 0)
       slots = scene.instance_variable_get(:@savefile_windows)
       saving = scene.is_a?(Scene_Save)
-      options = slots.first(MENU_LIMIT).each_index.map do |index|
-        loadable = !!DataManager.load_header(index)
-        occupied = loadable || (saving && DataManager.respond_to?(:make_filename) && File.exist?(DataManager.make_filename(index)))
-        { 'id' => "slot:#{index}:#{occupied}", 'index' => index,
-          'label' => "Save #{index + 1}", 'code' => (occupied ? 'saved' : 'empty'),
-          'enabled' => saving || loadable }
-      end
+      options = (offset...[offset + MENU_LIMIT, slots.size].min).map { |index| file_option(saving, index) }
       { 'id' => "files:#{scene.object_id}", 'kind' => scene.class.name,
         'selected' => scene.instance_variable_get(:@index), 'can_select' => true,
-        'can_cancel' => true, 'number' => nil, 'options' => options }
+        'can_cancel' => true, 'number' => nil, 'options' => options,
+        'total' => slots.size, 'next' => next_page(offset, slots.size) }
+    end
+
+    def file_option(saving, index)
+      loadable = !!DataManager.load_header(index)
+      occupied = loadable || (saving && DataManager.respond_to?(:make_filename) && File.exist?(DataManager.make_filename(index)))
+      { 'id' => "slot:#{index}:#{occupied}", 'index' => index,
+        'label' => "Save #{index + 1}", 'code' => (occupied ? 'saved' : 'empty'),
+        'enabled' => saving || loadable }
     end
 
     def use_files(scene, action)
@@ -179,7 +206,9 @@ module LilycoBlackSouls
         return nil
       end
       return 'The file screen requires a slot selection' unless action['action'] == 'select'
-      item = state.fetch('options').find { |option| option.fetch('id') == action['option'] }
+      index = action['option'][/\Aslot:(\d+):/, 1]&.to_i
+      item = file_option(scene.is_a?(Scene_Save), index) if index && index < state.fetch('total')
+      item = nil if item && item['id'] != action['option']
       return 'That save slot is no longer available' unless item && item['enabled']
       if scene.is_a?(Scene_Save) && item['code'] == 'saved' && !action['overwrite']
         return 'An occupied slot requires explicit overwrite permission'
@@ -192,29 +221,44 @@ module LilycoBlackSouls
     def windows(scene)
       return [] unless scene
       entries = windows_in(scene)
-      entries.concat(windows_in(scene.instance_variable_get(:@message_window))) if scene.instance_variable_get(:@message_window)
       entries.uniq { |_key, window| window.object_id }.filter_map do |key, window|
-        next unless window.is_a?(Window_Selectable) && !window.disposed? && window.visible && window.active && window.open?
+        next unless !window.disposed? && window.visible && window.open? && ready_widget?(window)
         ["#{key}:#{window.object_id}", window]
       end
     end
 
-    def windows_in(owner)
-      owner.instance_variables.filter_map do |name|
-        window = owner.instance_variable_get(name)
-        [name.to_s.delete_prefix('@'), window] if window.is_a?(Window_Selectable)
+    def windows_in(owner, depth = 0)
+      owner.instance_variables.flat_map do |name|
+        key = name.to_s.delete_prefix('@')
+        value = owner.instance_variable_get(name)
+        case value
+        when Window_Selectable then [[key, value]]
+        when Window_Message then depth.zero? ? windows_in(value, depth + 1) : []
+        when Array
+          value.first(MENU_LIMIT).filter_map.with_index { |window, index| ["#{key}.#{index}", window] if window.is_a?(Window_Selectable) }
+        else numeric_prompt?(value) ? [[key, value]] : []
+        end
       end
     end
 
     def accepts_ok?(window)
+      return true if modal_widget?(window) || numeric_prompt?(window)
+      return false if volume_reader(window)
       window.respond_to?(:ok_enabled?, true) && window.send(:ok_enabled?)
     end
 
     def accepts_cancel?(window)
+      return true if modal_widget?(window)
       window.respond_to?(:cancel_enabled?, true) && window.send(:cancel_enabled?)
     end
 
+    def option_count(window)
+      window.respond_to?(:item_max) ? [window.item_max.to_i, 0].max : 0
+    end
+
     def list_item(window, index)
+      special = widget_item(window, index)
+      return special if special
       data = window.instance_variable_get(:@data)
       if data.is_a?(Array)
         return data[index]
@@ -226,6 +270,9 @@ module LilycoBlackSouls
       end
       if window.is_a?(Window_MenuStatus)
         return $game_party.members[index]
+      end
+      if defined?(Window_BattleActor) && window.is_a?(Window_BattleActor)
+        return $game_party.battle_members[index]
       end
       nil
     end
@@ -239,30 +286,56 @@ module LilycoBlackSouls
       item = list_item(window, index)
       if item && item.respond_to?(:name)
         id = item.respond_to?(:id) ? item.id : nil
-        return [nil, item.name.to_s, true, id]
+        id = nil unless id.is_a?(Integer)
+        return [nil, item.name.to_s, widget_item_enabled?(window, item), id]
       end
       text = $game_message.choices[index] if window.is_a?(Window_ChoiceList)
       [nil, text || (index + 1).to_s, true, nil]
     end
 
-    def window_state(key, window)
-      options = [window.item_max, MENU_LIMIT].min.times.map do |index|
-        code, label, enabled, id = option(window, index)
-        # Bind selection to the native window and current item identity.
-        identity = [index, code, id, label].join(':')
-        { 'id' => identity, 'index' => index, 'label' => label,
-          'code' => code, 'object_id' => id, 'enabled' => enabled }
+    def option_at(window, index)
+      code, label, enabled, id = option(window, index)
+      # Bind selection to the native window and current item identity.
+      identity = [index, code, id, label].join(':')
+      { 'id' => identity, 'index' => index, 'label' => label,
+        'code' => code, 'object_id' => id, 'enabled' => enabled }
+    end
+
+    def next_page(offset, total)
+      next_offset = offset + MENU_LIMIT
+      next_offset if next_offset < total
+    end
+
+    def window_state(key, window, offset = 0)
+      total = option_count(window)
+      options = (offset...[offset + MENU_LIMIT, total].min).map { |index| option_at(window, index) }
+      number = number_state(window)
+      if offset.zero? && options.empty? && number && accepts_ok?(window)
+        options << { 'id' => 'confirm', 'index' => 0, 'label' => 'Confirm quantity', 'code' => 'confirm', 'enabled' => true }
       end
-      { 'id' => key, 'kind' => window.class.name, 'selected' => window.index,
+      { 'id' => key, 'kind' => window.class.name, 'selected' => (window.index if window.respond_to?(:index)),
         'can_select' => accepts_ok?(window), 'can_cancel' => accepts_cancel?(window),
-        'number' => number_state(window), 'options' => options }
+        'number' => number, 'options' => options, 'total' => total, 'next' => next_page(offset, total) }
+    end
+
+    def window_page(query)
+      scene = SceneManager.scene
+      key, offset = query.values_at('window', 'offset')
+      offset = offset.to_i
+      return file_state(scene, offset) if file_scene?(scene) && key == "files:#{scene.object_id}"
+      entry = windows(scene).find { |id, _window| id == key }
+      window_state(*entry, offset) if entry
     end
 
     def number_state(window)
-      if defined?(Window_ShopNumber) && window.is_a?(Window_ShopNumber)
+      if (reader = volume_reader(window))
+        { 'minimum' => 0, 'maximum' => 100, 'value' => Audio.public_send(reader) }
+      elsif storage_window?(window)
+        storage_quantity(window)
+      elsif defined?(Window_ShopNumber) && window.is_a?(Window_ShopNumber)
         { 'minimum' => 1, 'maximum' => window.instance_variable_get(:@max),
           'value' => window.instance_variable_get(:@number) }
-      elsif defined?(Window_NumberInput) && window.is_a?(Window_NumberInput)
+      elsif numeric_prompt?(window)
         digits = window.instance_variable_get(:@digits_max)
         { 'minimum' => 0, 'maximum' => (10 ** digits) - 1,
           'value' => window.instance_variable_get(:@number) } if digits
@@ -272,28 +345,38 @@ module LilycoBlackSouls
     def use_window(scene, action)
       entry = windows(scene).find { |key, _window| key == action['window'] }
       return 'That game window is no longer active' unless entry
-      key, window = entry
+      _key, window = entry
       case action.fetch('action')
       when 'cancel'
         return 'This window cannot be cancelled' unless accepts_cancel?(window)
-        window.send(:process_cancel)
+        cancel_widget(window)
       when 'set_number'
         bounds, value = number_state(window), action['value']
         return 'This window does not accept that number' unless bounds &&
           value.between?(bounds.fetch('minimum'), bounds.fetch('maximum'))
-        window.instance_variable_set(:@number, value.to_i)
-        window.refresh
-      when 'select'
-        return 'This window does not accept a selection' unless accepts_ok?(window)
-        selected = window_state(key, window).fetch('options').find { |item| item.fetch('id') == action['option'] }
-        return 'That option has changed or is disabled' unless selected && selected.fetch('enabled')
-        window.select(selected.fetch('index'))
-        if window.respond_to?(:current_item_enabled?, true) && !window.send(:current_item_enabled?)
-          return 'The original game has disabled that option'
-        end
-        window.send(:process_ok)
+        change_number(window, value, bounds)
+      when 'select', 'focus'
+        return select_option(window, action)
       end
       nil
+    end
+
+    def select_option(window, action)
+      focus = action['action'] == 'focus'
+      return 'This window does not accept a selection' unless focus || accepts_ok?(window)
+      id = action.fetch('option')
+      if id == 'confirm' && !focus && option_count(window).zero? && number_state(window)
+        return confirm_widget(window)
+      end
+      index = id[/\A\d+(?=:)/]&.to_i
+      selected = option_at(window, index) if index && index < option_count(window)
+      return 'That option has changed or is disabled' unless selected && selected['id'] == id && (focus || selected['enabled'])
+      window.select(index)
+      return nil if focus
+      if !modal_widget?(window) && window.respond_to?(:current_item_enabled?, true) && !window.send(:current_item_enabled?)
+        return 'The original game has disabled that option'
+      end
+      confirm_widget(window)
     end
 
     def route(query)
@@ -358,6 +441,7 @@ module LilycoBlackSouls
         list = interpreter.instance_variable_get(:@list)
         cursor = interpreter.instance_variable_get(:@index)
       else
+        event_id = event_id.to_i
         list = $game_map.events[event_id]&.list
       end
       return unless list

@@ -23,6 +23,8 @@ lgame --native --dashboard
 | --- | --- | --- |
 | `game-observe` | GET `/api/game/observe` | 当前状态和可用动作 |
 | `game-act` | POST `/api/game/act` | 按语义执行动作 |
+| `game-scenes` | GET `/api/game/scenes` | 获取本机游戏加载的场景类和当前场景 |
+| `game-window` | GET `/api/game/window?window=…&offset=256` | 读取当前窗口的后续选项 |
 | `game-route` | GET `/api/game/route?x=11&y=9` | 使用现行地图的通行规则规划路径 |
 | `game-flags` | GET `/api/game/flags?kind=variable` | 查看有编辑器名称的开关及变量 |
 | `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
@@ -34,7 +36,7 @@ lgame --native --dashboard
 {"action":"move","direction":"right"}
 ```
 
-`game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。可执行动作由 `game-act` 的契约定义，走游戏原有的事件、菜单及战斗处理。金钱、库存、战斗状态和剧情变量通过观察接口读取。自定义脚本界面只在存在可识别的活动选择窗口时可操作。AI 可以根据索引和实际窗口判断缺少哪个领域动作。升级后重新启动托管的游戏进程以加载新版桥接脚本。
+`game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 
 原生进程在 Linux 上运行。WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的 Linux 主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
 

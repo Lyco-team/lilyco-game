@@ -3,6 +3,17 @@ module LilycoBlackSouls
   def self.snapshot
     {}
   end
+
+  def self.with_pulse(key)
+    @pulse = key
+    yield
+  ensure
+    @pulse = nil
+  end
+
+  def self.pulse
+    @pulse
+  end
 end
 
 module SceneManager
@@ -11,10 +22,13 @@ module SceneManager
   end
 end
 
-class Scene_Map
+class Scene_Base
 end
 
-class Scene_Battle
+class Scene_Map < Scene_Base
+end
+
+class Scene_Battle < Scene_Base
   attr_reader :command
   def initialize
     @command = Window_Selectable.new
@@ -75,7 +89,35 @@ class Window_Selectable
   end
 end
 
+class Scene_Igr < Scene_Base
+  attr_reader :page
+  def initialize
+    @page = 0
+    @igr_window = Object.new
+  end
+
+  def page_plus
+    @page += 1
+  end
+end
+
+class LargeWindow < Window_Selectable
+  def initialize
+    super
+    @list = Array.new(300) do |index|
+      { name: "Option #{index}", symbol: :large_list, enabled: true }
+    end
+  end
+end
+
+class ArrayScene < Scene_Base
+  def initialize
+    @tabs = [LargeWindow.new]
+  end
+end
+
 require_relative '../engine/semantic'
+require_relative '../engine/scene_controls'
 
 semantic = LilycoBlackSouls::Semantic
 def check(value)
@@ -115,4 +157,30 @@ check(page.values_at('map_id', 'event_id', 'cursor', 'total', 'next') == [7, 4, 
 check(page.fetch('items').first.values_at('code', 'indent', 'parameters') == [111, 1, [12, 'condition']])
 check(semantic.event_commands('offset' => 32).fetch('next').nil?)
 
-puts 'Semantic battle selection, stale handles, save protection and event pagination passed.'
+SceneManager.scene = Scene_Igr.new
+control = semantic.observation.fetch('controls').first
+check(control.fetch('code') == 'next_history_page')
+check(!semantic.act('action' => 'invoke', 'control' => 'page_plus').fetch('accepted'))
+check(semantic.act('action' => 'invoke', 'control' => control.fetch('id')).fetch('accepted'))
+check(SceneManager.scene.page == 1)
+check(semantic.scene_inventory.fetch('scenes').any? { |scene| scene.fetch('family') == 'history' && scene.fetch('active') })
+
+SceneManager.scene = ArrayScene.new
+window = semantic.observation.fetch('windows').first
+check(window.fetch('next') == 256)
+page = semantic.window_page('window' => window.fetch('id'), 'offset' => 256)
+entry = page.fetch('options').last
+check(entry.fetch('index') == 299 && page.fetch('next').nil?)
+check(semantic.act('action' => 'focus', 'window' => window.fetch('id'), 'option' => entry.fetch('id')).fetch('accepted'))
+check(semantic.observation.fetch('windows').first.fetch('selected') == 299)
+check(semantic.act('action' => 'select', 'window' => window.fetch('id'), 'option' => entry.fetch('id')).fetch('accepted'))
+
+qte = { keys: [:UP, :LEFT], states: { UP: 1, LEFT: 1 }, order: true }
+$game_map.interpreter.define_singleton_method(:qte_event) { qte }
+response = semantic.qte_controls
+check(response.size == 1 && response.first.first.fetch('code') == 'qte_up')
+response.first.last.call
+check(semantic.with_qte_response(qte) { LilycoBlackSouls.pulse } == :UP)
+check(semantic.with_qte_response(qte) { LilycoBlackSouls.pulse }.nil?)
+
+puts 'Semantic scene controls, battle selection, save protection, option pagination and ordered timing passed.'
