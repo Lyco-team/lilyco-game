@@ -18,7 +18,7 @@ fn run_status(app: &Status, ctx: &Context) -> Result<serde_json::Value, AppError
     if app.pid == 0 {
         return Err(AppError::InvalidArg("pid 必须为正整数".into()));
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     let (running, name, state) = {
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", app.pid));
         match stat {
@@ -33,7 +33,7 @@ fn run_status(app: &Status, ctx: &Context) -> Result<serde_json::Value, AppError
             Err(_) => (false, String::new(), String::new()),
         }
     };
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let (running, name, state) = (false, String::new(), String::new());
 
     let result = serde_json::json!({
@@ -50,6 +50,7 @@ fn run_status(app: &Status, ctx: &Context) -> Result<serde_json::Value, AppError
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn self_pid_is_running() {
         let (tx, _rx) = std::sync::mpsc::channel();

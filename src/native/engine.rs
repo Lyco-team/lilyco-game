@@ -1,7 +1,6 @@
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -13,11 +12,16 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::model::{Key, Settings, Snapshot, Step};
+use super::{
+    model::{Key, Settings, Snapshot, Step},
+    package,
+    platform::{self, Runtime},
+};
 
 const HOOK: &str = include_str!("../../engine/bridge.rb");
 const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
 const SCENE_CONTROLS: &str = include_str!("../../engine/scene_controls.rb");
+const LEASE: &str = include_str!("../../engine/lease.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +44,8 @@ pub enum Failure {
     Json(#[from] serde_json::Error),
     #[error("SQLite error: {0}")]
     Database(#[from] rusqlite::Error),
+    #[error("RGSS archive error: {0}")]
+    Archive(#[from] crate::rgss3a::Error),
 }
 
 #[derive(Clone)]
@@ -77,14 +83,9 @@ impl Engine {
                     "session must be a directory outside the game",
                 ));
             }
-            use std::os::unix::fs::PermissionsExt;
-            if attributes.permissions().mode() & 0o077 != 0 {
-                return Err(Failure::Config(
-                    "the session directory must be private (0700)",
-                ));
-            }
+            platform::check_private(&attributes)?;
         } else {
-            DirBuilder::new().mode(0o700).create(session)?;
+            platform::private_directory(session)?;
         }
         Ok(Self(Arc::new(settings)))
     }
@@ -97,13 +98,23 @@ impl Engine {
         self.0.limits.max_steps
     }
 
+    pub fn catalog_root(&self) -> Result<PathBuf, Failure> {
+        let source = fs::canonicalize(&self.0.game.source)?;
+        if source.join(package::SCRIPTS).is_file() && package::archive(&source)?.is_none() {
+            return Ok(source);
+        }
+        let _guard = self.lock()?;
+        let game = self.session().join("game");
+        package::prepare(&source, &game)?;
+        Ok(game)
+    }
+
     pub fn lock(&self) -> Result<File, Failure> {
-        let guard = OpenOptions::new()
+        let guard = platform::private_file()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .mode(0o600)
             .open(self.session().join("control.lock"))?;
         guard.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => Failure::Busy,
@@ -142,8 +153,8 @@ impl Engine {
                 return Err(Failure::Timeout(self.session().join("engine.log")));
             }
         }
-        self.prepare()?;
-        self.spawn()
+        let executable = self.prepare()?;
+        self.spawn(&executable)
     }
 
     pub fn step(&self, input: Step) -> Result<Snapshot, Failure> {
@@ -177,10 +188,17 @@ impl Engine {
     }
 
     fn is_managed(&self, pid: u32) -> bool {
-        fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .zip(fs::canonicalize(self.session().join("mkxp-z")).ok())
-            .is_some_and(|(actual, expected)| actual == expected)
+        let lock = platform::private_file()
+            .read(true)
+            .write(true)
+            .open(self.session().join("runtime.lock"));
+        let held = lock
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        if held {
+            return read_json::<u32>(&self.session().join("pid.json"))
+                .is_ok_and(|stored| stored == pid);
+        }
+        platform::legacy_process(self.session(), pid)
     }
 
     fn send(&self, key: Key, frames: u8) -> Result<Snapshot, Failure> {
@@ -255,42 +273,52 @@ impl Engine {
         Err(Failure::Timeout(self.session().join("engine.log")))
     }
 
-    fn prepare(&self) -> Result<(), Failure> {
+    fn prepare(&self) -> Result<PathBuf, Failure> {
         let source = fs::canonicalize(&self.0.game.source)?;
-        let engine = fs::canonicalize(&self.0.game.engine)?;
-        let executable = engine.join("mkxp-z.x86_64");
-        if fs::read(&executable)?.get(..4) != Some(b"\x7fELF") {
-            return Err(Failure::Config("engine must be a native Linux executable"));
-        }
+        let runtime = Runtime::discover(&self.0.game.engine)?;
         let game = self.session().join("game");
-        if !game.exists() {
-            copy_game(&source, &game)?;
-        }
-        let runtime = self.session().join("mkxp-z");
-        if !runtime.exists() {
-            copy(&executable, &runtime)?;
-        }
+        package::prepare(&source, &game)?;
         for name in ["stdlib", "scripts"] {
-            let link = self.session().join(name);
-            if !link.exists() {
-                symlink(engine.join(name), link)?;
+            let destination = self.session().join(name);
+            if !destination.exists() {
+                let stage = tempfile::Builder::new()
+                    .prefix(".runtime-")
+                    .tempdir_in(self.session())?;
+                let tree = stage.path().join(name);
+                package::copy_tree(&runtime.resources.join(name), &tree)?;
+                fs::rename(tree, destination)?;
             }
         }
+        let lease = self.session().join("lease.rb");
+        fs::write(&lease, LEASE)?;
         let bridge = self.session().join("bridge.rb");
         fs::write(&bridge, HOOK)?;
         let semantic = self.session().join("semantic.rb");
         fs::write(&semantic, SEMANTIC)?;
         let controls = self.session().join("scene_controls.rb");
         fs::write(&controls, SCENE_CONTROLS)?;
-        let preload = ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
-            .map(|name| engine.join("scripts/preload").join(name));
+        let mut preload = vec![lease];
+        preload.extend(
+            ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
+                .map(|name| runtime.resources.join("scripts/preload").join(name)),
+        );
         let rtp = fs::canonicalize(&self.0.game.rtp)?;
+        let app = self.data_path_app()?;
+        let preload = preload
+            .iter()
+            .map(|path| platform::runtime_path(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let postload = [bridge, semantic, controls]
+            .iter()
+            .map(|path| platform::runtime_path(path))
+            .collect::<Result<Vec<_>, _>>()?;
         write_json(
             &self.session().join("mkxp.json"),
             &json!({
-                "gameFolder": game, "rgssVersion": 3, "renderer": 2, "RTP": [rtp],
-                "preloadScript": preload, "postloadScript": [bridge, semantic, controls],
-                "dataPathOrg": "Lilyco", "dataPathApp": "BlackSouls"
+                "gameFolder": platform::runtime_path(&game)?, "rgssVersion": 3,
+                "renderer": 2, "RTP": [platform::runtime_path(&rtp)?],
+                "preloadScript": preload, "postloadScript": postload,
+                "dataPathOrg": "Lilyco", "dataPathApp": app
             }),
         )?;
         for name in [
@@ -306,15 +334,31 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
+        runtime.install(self.session())
     }
 
-    fn spawn(&self) -> Result<Snapshot, Failure> {
+    fn data_path_app(&self) -> Result<String, Failure> {
+        if cfg!(target_os = "linux") {
+            return Ok("BlackSouls".into());
+        }
+        let path = self.session().join("runtime-id.json");
+        match read_json(&path) {
+            Ok(id) => Ok(id),
+            Err(Failure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                let id = format!("lgame-{}", Uuid::new_v4().simple());
+                write_json(&path, &id)?;
+                Ok(id)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn spawn(&self, executable: &Path) -> Result<Snapshot, Failure> {
         let log_path = self.session().join("engine.log");
         let log = File::create(&log_path)?;
         let game_data = self.session().join("xdg-data");
         fs::create_dir_all(&game_data)?;
-        let mut child = Command::new(self.session().join("mkxp-z"))
+        let mut child = Command::new(executable)
             .current_dir(self.session())
             .env("LILYCO_BLACKSOULS_SESSION", self.session())
             .env("XDG_DATA_HOME", game_data)
@@ -348,62 +392,18 @@ impl Engine {
     }
 }
 
-fn copy_game(source: &Path, game: &Path) -> Result<(), Failure> {
-    if !source.join("Data/Scripts.rvdata2").is_file() {
-        return Err(Failure::Config(
-            "expected loose RPG Maker VX Ace Data/Scripts.rvdata2",
-        ));
-    }
-    let scratch = game.with_extension(Uuid::new_v4().to_string());
-    fs::create_dir(&scratch)?;
-    for name in ["Data", "Graphics", "Audio", "Movies", "fonts"] {
-        let src = source.join(name);
-        if src.is_dir() {
-            copy(
-                &src,
-                &scratch.join(if name == "fonts" { "Fonts" } else { name }),
-            )?;
-        }
-    }
-    let original = fs::read(source.join("Game.ini"))?;
-    let mut ini = Vec::new();
-    for line in original.split_inclusive(|byte| *byte == b'\n') {
-        if line.starts_with(b"Title=") {
-            ini.extend_from_slice(b"Title=BLACK SOULS (Lilyco)\r\n");
-        } else {
-            ini.extend_from_slice(line);
-        }
-    }
-    fs::write(scratch.join("Game.ini"), ini)?;
-    fs::rename(scratch, game)?;
-    Ok(())
-}
-
-fn copy(source: &Path, target: &Path) -> Result<(), Failure> {
-    if Command::new("cp")
-        .args(["-a", "--reflink=auto", "--"])
-        .arg(source)
-        .arg(target)
-        .status()?
-        .success()
-    {
-        return Ok(());
-    }
-    Err(io::Error::other(format!("copy failed: {}", source.display())).into())
-}
-
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Failure> {
     let scratch = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    let mut disk = OpenOptions::new()
+    let mut disk = platform::private_file()
         .create_new(true)
         .write(true)
-        .mode(0o600)
         .open(&scratch)?;
     disk.write_all(&serde_json::to_vec(value)?)?;
+    drop(disk);
     fs::rename(scratch, path)?;
     Ok(())
 }

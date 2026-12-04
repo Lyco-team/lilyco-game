@@ -17,12 +17,15 @@ rapid-core = { git = "https://github.com/Lyco-team/lilyco.git", rev = "6fd09b61e
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 alox-48 = { version = "0.7.1", default-features = false, optional = true }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
+tempfile = { version = "3", optional = true }
 axum = { version = "0.8", optional = true }
 rusqlite = { version = "0.41", optional = true }
 schemars = { version = "1.2", features = ["derive"], optional = true }
 thiserror = { version = "2", optional = true }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "signal"], optional = true }
 toml = { version = "0.8", optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 
@@ -30,7 +33,7 @@ uuid = { version = "1", features = ["v4"], optional = true }
 default = ["full"]
 full = ["lilyco/full"]
 android = []
-native = ["lilyco/rapid", "lilyco/web", "dep:rapid-core", "dep:alox-48", "dep:axum", "dep:rusqlite", "dep:schemars", "dep:thiserror", "dep:tokio", "dep:toml", "dep:tower-http", "dep:uuid"]
+native = ["lilyco/rapid", "lilyco/web", "dep:rapid-core", "dep:alox-48", "dep:flate2", "dep:tempfile", "dep:axum", "dep:rusqlite", "dep:schemars", "dep:thiserror", "dep:tokio", "dep:toml", "dep:tower", "dep:tower-http", "dep:uuid"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -103,37 +103,12 @@ mod tests {
     use super::*;
 
     fn fixture_archive(dir: &std::path::Path) -> PathBuf {
-        let mut out = Vec::new();
-        out.extend_from_slice(b"RGSSAD\0\x03");
-        let init: u32 = 0x6343;
-        out.extend_from_slice(&init.to_le_bytes());
-        let tm = init.wrapping_mul(9).wrapping_add(3);
-        let name = b"Data/System.rvdata2";
-        let data: &[u8] = &[0x04, 0x08, 0x5b, 0x00, 0x6f, 0x3a, 0xAA];
-        let off = (12 + 16 + name.len() + 4) as u32;
-        out.extend_from_slice(&(off ^ tm).to_le_bytes());
-        out.extend_from_slice(&((data.len() as u32) ^ tm).to_le_bytes());
-        out.extend_from_slice(&(0xDEAD_CAFE_u32 ^ tm).to_le_bytes());
-        out.extend_from_slice(&((name.len() as u32) ^ tm).to_le_bytes());
-        for (i, b) in name.iter().enumerate() {
-            out.push(b ^ (tm >> (8 * (i % 4))) as u8);
-        }
-        out.extend_from_slice(&tm.to_le_bytes());
-        let mut m = 0xDEAD_CAFE_u32;
-        for chunk in data.chunks(4) {
-            let v = u32::from_le_bytes([
-                chunk[0],
-                chunk.get(1).copied().unwrap_or(0),
-                chunk.get(2).copied().unwrap_or(0),
-                chunk.get(3).copied().unwrap_or(0),
-            ]);
-            let old = m;
-            m = m.wrapping_mul(7).wrapping_add(3);
-            let enc = v ^ old;
-            out.extend_from_slice(&enc.to_le_bytes()[..chunk.len()]);
-        }
         let path = dir.join("Game.rgss3a");
-        std::fs::write(&path, &out).unwrap();
+        crate::rgss3a::write_test_archive(
+            &path,
+            "Data/System.rvdata2",
+            &[0x04, 0x08, 0x5b, 0x00, 0x6f, 0x3a, 0xAA],
+        );
         path
     }
 

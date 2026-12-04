@@ -19,7 +19,10 @@
 
 mod game_list;
 mod launch;
-#[cfg(all(target_os = "linux", feature = "native"))]
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
+))]
 mod native;
 mod rgss3a;
 mod status;
@@ -59,7 +62,10 @@ pub fn policy_for(backend: lilyco::Backend) -> Arc<dyn SafetyPolicy> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|argument| argument == "--native") {
-        #[cfg(all(target_os = "linux", feature = "native"))]
+        #[cfg(all(
+            feature = "native",
+            any(target_os = "linux", target_os = "windows", target_os = "macos")
+        ))]
         if let Err(error) = native::run(
             args.into_iter()
                 .enumerate()
@@ -69,9 +75,12 @@ fn main() {
             eprintln!("[lgame] {error}");
             std::process::exit(1);
         }
-        #[cfg(not(all(target_os = "linux", feature = "native")))]
+        #[cfg(not(all(
+            feature = "native",
+            any(target_os = "linux", target_os = "windows", target_os = "macos")
+        )))]
         {
-            eprintln!("[lgame] --native requires a Linux build with the native feature");
+            eprintln!("[lgame] --native requires a desktop build with the native feature");
             std::process::exit(1);
         }
         return;
