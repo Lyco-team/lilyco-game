@@ -1,8 +1,4 @@
-use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
     extract::{Path as RoutePath, Request, State},
@@ -14,13 +10,28 @@ use axum::{
 };
 use tower_http::services::ServeFile;
 
-use super::{data::Catalog, engine::write_json};
+use super::{data::Catalog, engine::write_json, live};
 
 const HTML: &str = include_str!("../../web/index.html");
 const SCRIPT: &str = include_str!("../../web/app.js");
+const LIVE_JS: &str = include_str!("../../web/live.js");
 const STYLE: &str = include_str!("../../web/style.css");
 
-pub fn attach(router: Router, catalog: Catalog, token: String, frame: PathBuf) -> Router {
+pub fn attach(
+    mut router: Router,
+    catalog: Catalog,
+    token: String,
+    directory: &Path,
+    feed: Option<Arc<live::Live>>,
+) -> Router {
+    if let Some(feed) = feed {
+        router = router.merge(
+            Router::new()
+                .route("/api/live", get(live::events))
+                .route("/live-frame", get(live::frames))
+                .with_state(feed),
+        );
+    }
     let token: Arc<str> = token.into();
     let page = HTML.replace("__CAPABILITY__", &token);
     let media = Router::new()
@@ -28,7 +39,11 @@ pub fn attach(router: Router, catalog: Catalog, token: String, frame: PathBuf) -
         .with_state(catalog);
     router
         .merge(media)
-        .route_service("/frame.png", ServeFile::new(frame))
+        .route_service("/frame.png", ServeFile::new(directory.join("frame.png")))
+        .route(
+            "/live.js",
+            get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], LIVE_JS) }),
+        )
         .route(
             "/",
             get(move || async move { ([(header::CACHE_CONTROL, "no-store")], Html(page)) }),
@@ -104,6 +119,7 @@ pub async fn serve(
     address: SocketAddr,
     directory: &Path,
     token: &str,
+    feed: Option<Arc<live::Live>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(address).await?;
     write_json(&directory.join("api-token.json"), &token)?;
@@ -112,8 +128,11 @@ pub async fn serve(
         listener.local_addr()?
     );
     axum::serve(listener, router)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            if let Some(feed) = feed {
+                feed.close();
+            }
         })
         .await?;
     Ok(())

@@ -1,6 +1,6 @@
 [package]
 name = "lilyco-game"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
@@ -16,6 +16,9 @@ lilyco = { git = "https://github.com/Lyco-team/lilyco.git", rev = "6fd09b61eb318
 rapid-core = { git = "https://github.com/Lyco-team/lilyco.git", rev = "6fd09b61eb3185f17ceca6d6b738f1c99ba8064b", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+async-stream = { version = "0.3", optional = true }
+jpeg-encoder = { version = "0.7", optional = true }
+notify = { version = "8", optional = true }
 alox-48 = { version = "0.7.1", default-features = false, optional = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 tempfile = { version = "3", optional = true }
@@ -33,7 +36,7 @@ uuid = { version = "1", features = ["v4"], optional = true }
 default = ["full"]
 full = ["lilyco/full"]
 android = []
-native = ["lilyco/rapid", "lilyco/web", "dep:rapid-core", "dep:alox-48", "dep:flate2", "dep:tempfile", "dep:axum", "dep:rusqlite", "dep:schemars", "dep:thiserror", "dep:tokio", "dep:toml", "dep:tower", "dep:tower-http", "dep:uuid"]
+native = ["lilyco/rapid", "lilyco/web", "dep:rapid-core", "dep:alox-48", "dep:notify", "dep:jpeg-encoder", "dep:async-stream", "dep:flate2", "dep:tempfile", "dep:axum", "dep:rusqlite", "dep:schemars", "dep:thiserror", "dep:tokio", "dep:toml", "dep:tower", "dep:tower-http", "dep:uuid"]
 
 [dev-dependencies]
 tempfile = "3"

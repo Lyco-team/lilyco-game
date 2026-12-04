@@ -1,6 +1,7 @@
 mod data;
 mod dump;
 mod engine;
+mod live;
 mod model;
 mod package;
 mod platform;
@@ -70,30 +71,34 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let database = state_dir.join("runs.sqlite3");
     let mut rapid = rapid;
     rapid.storage.path = database.clone();
+    let dashboard = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--dashboard" | "--http"));
+    let runtime = tokio::runtime::Runtime::new()?;
+    let feed = runtime.block_on(async {
+        dashboard
+            .then(|| live::Live::start(engine.clone()))
+            .transpose()
+    })?;
     let schema = Arc::new(OnceLock::new());
     let api = operations(engine, catalog.clone(), database, schema.clone())?;
     let token = Uuid::new_v4().simple().to_string();
-    let runtime = tokio::runtime::Runtime::new()?;
     let application = runtime.block_on(api.connect(&rapid))?;
     let openapi = runtime.block_on(read_openapi(application.router()))?;
     schema
         .set(openapi)
         .map_err(|_| "game OpenAPI already initialized")?;
     let application = application
-        .map_router(|router| {
-            web::attach(router, catalog, token.clone(), state_dir.join("frame.png"))
-        })
+        .map_router(|router| web::attach(router, catalog, token.clone(), &state_dir, feed.clone()))
         .with_credentials(local_headers(&token)?);
 
-    if args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--dashboard" | "--http"))
-    {
+    if dashboard {
         return Ok(runtime.block_on(web::serve(
             application.router(),
             rapid.http.address,
             &state_dir,
             &token,
+            feed,
         ))?);
     }
 

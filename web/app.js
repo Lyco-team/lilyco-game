@@ -1,3 +1,5 @@
+import {gameEvents, liveImage, heldMovement, bindHeldButtons} from "/live.js";
+
 const byId = id => document.getElementById(id);
 const token = document.querySelector('meta[name=game-capability]').content;
 let activeTask = false;
@@ -51,6 +53,7 @@ async function refresh() {
 function showObservation(observation) {
   showState(observation?.state);
   showActions(observation);
+  updateLiveImage(!!observation);
 }
 
 const directions = {up: "向上移动", down: "向下移动", left: "向左移动", right: "向右移动"};
@@ -194,7 +197,7 @@ async function run(path, input) {
     } else {
       showState(path === "stop" ? null : result);
       if (path === "stop") showActions(null);
-      if (path === "capture") {
+      if (path === "capture" && !byId("auto-capture").checked) {
         const frame = document.createElement("img");
         frame.alt = "当前游戏画面";
         frame.src = "/frame.png?t=" + Date.now();
@@ -284,7 +287,7 @@ document.querySelectorAll("[data-tab]").forEach(button => button.addEventListene
   if (tab === "assets") void tryRead(assetList);
 }));
 document.querySelectorAll("[data-operation]").forEach(button => button.addEventListener("click", () => run(button.dataset.operation, null)));
-document.querySelectorAll("[data-key]").forEach(button => button.addEventListener("click", () => run("step", {key: button.dataset.key})));
+
 byId("refresh").addEventListener("click", refresh);
 byId("name-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -302,6 +305,49 @@ byId("asset-search").addEventListener("submit", event => {
   assetQuery = byId("asset-query").value.trim();
   void tryRead(assetList);
 });
-void refresh();
+let bridgeSupportsLive = true;
+const hold = heldMovement(action => api("game/act", action));
+const canHold = key => Object.hasOwn(directions, key) && lastObservation?.actions.includes("hold_move");
+bindHeldButtons(document.querySelectorAll("[data-key]"), canHold, hold, button => run("step", {key:button.dataset.key}));
+const arrowKeys = {ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right"};
+let heldKeys = [];
+addEventListener("keydown", event => {
+  const key = arrowKeys[event.key];
+  if (!canHold(key) || event.target.closest("input, textarea, select, dialog")) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  heldKeys = [...heldKeys.filter(old => old !== key), key];
+  hold(key);
+});
+addEventListener("keyup", event => {
+  const key = arrowKeys[event.key];
+  if (!heldKeys.includes(key)) return;
+  heldKeys = heldKeys.filter(old => old !== key);
+  hold(heldKeys.at(-1) || null);
+});
+addEventListener("blur", () => { heldKeys = []; hold(null); });
+const realtime = gameEvents(token, {
+  observation: showObservation,
+  connection(status) {
+    bridgeSupportsLive = status.streaming;
+    if (!status.running) showObservation(null);
+    updateLiveImage(status.running);
+  },
+  unavailable() {
+    bridgeSupportsLive = false;
+    updateLiveImage(false);
+    void refresh();
+  }
+});
+function updateLiveImage(running = byId("scene").textContent !== "—") {
+  liveImage(byId("live-frame"), bridgeSupportsLive && running && byId("auto-capture").checked && !document.hidden);
+}
+function updateLiveSubscription() {
+  if (document.hidden) { realtime.close(); hold(null); }
+  else realtime.open();
+  updateLiveImage();
+}
+byId("auto-capture").addEventListener("change", () => updateLiveImage());
+document.addEventListener("visibilitychange", updateLiveSubscription);
+updateLiveSubscription();
 void tryRead(history);
-setInterval(() => { if (!activeTask) void refresh(); }, 3500);
