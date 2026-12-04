@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="game-capability" content="__CAPABILITY__">
+  <title>Lilyco Game · BLACK SOULS</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wordmark"><span class="mark" aria-hidden="true">L</span><span>Lilyco Game</span></div>
+    <a href="/docs">API 文档 <span aria-hidden="true">↗</span></a>
+  </header>
+  <main>
+    <section class="heading">
+      <div>
+        <p class="engine">本机游戏工作台</p>
+        <h1>BLACK SOULS</h1>
+      </div>
+      <div class="connection" id="connection">正在检查引擎</div>
+    </section>
+    <nav class="tabs" aria-label="工作区">
+      <button data-tab="tasks" aria-selected="true">任务</button>
+      <button data-tab="data" aria-selected="false">游戏数据</button>
+      <button data-tab="assets" aria-selected="false">素材</button>
+    </nav>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <section class="workspace" data-panel="tasks">
+      <article class="card">
+        <div class="card-title"><h2>原生游戏</h2><button id="refresh">刷新</button></div>
+        <dl class="facts">
+          <div><dt>场景</dt><dd id="scene">—</dd></div>
+          <div><dt>地图</dt><dd id="map">—</dd></div>
+          <div><dt>坐标</dt><dd id="position">—</dd></div>
+        </dl>
+        <div class="actions">
+          <button class="primary" data-operation="launch">启动游戏</button>
+          <button data-operation="stop">关闭游戏</button>
+          <button data-operation="capture">抓取画面</button>
+        </div>
+        <div id="live-frame" class="preview" hidden></div>
+        <div class="controls" aria-label="游戏输入">
+          <button class="up" data-key="up" aria-label="向上">↑</button>
+          <button class="left" data-key="left" aria-label="向左">←</button>
+          <button class="down" data-key="down" aria-label="向下">↓</button>
+          <button class="right" data-key="right" aria-label="向右">→</button>
+          <button data-key="confirm">确定</button>
+          <button data-key="cancel">返回</button>
+        </div>
+      </article>
+      <article class="card">
+        <h2>自动探索</h2>
+        <form id="play" class="actions stack">
+          <label>操作步数 <input name="steps" type="number" value="12" min="1" max="120" required></label>
+          <button class="primary">开始探索</button>
+        </form>
+        <h3>最近任务</h3>
+        <ol class="history" id="history"></ol>
+      </article>
+    </section>
+    <section class="workspace" data-panel="data" hidden>
+      <article class="card">
+        <h2>数据文件</h2>
+        <label class="control-label">选择文件 <select id="data-file"></select></label>
+        <p id="data-count" class="hint"></p>
+        <div class="records" id="records"></div>
+        <button id="more-data" hidden>更多记录</button>
+      </article>
+      <article class="card detail">
+        <h2>记录内容</h2>
+        <pre id="record-detail">选择一条记录</pre>
+      </article>
+    </section>
+    <section class="workspace" data-panel="assets" hidden>
+      <article class="card">
+        <h2>素材库</h2>
+        <form class="actions" id="asset-search">
+          <label class="visually-hidden" for="asset-query">搜索素材</label>
+          <input id="asset-query" type="search" placeholder="按路径或文件名搜索">
+          <button>搜索</button>
+        </form>
+        <div class="assets" id="assets"></div>
+        <button id="more-assets" hidden>更多素材</button>
+      </article>
+      <article class="card detail">
+        <h2>素材预览</h2>
+        <p class="hint" id="asset-name">选择图片、音频或视频</p>
+        <div class="preview" id="asset-preview"></div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

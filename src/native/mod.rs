@@ -1,0 +1,244 @@
+mod data;
+mod engine;
+mod model;
+mod play;
+mod web;
+
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use axum::http::{header, HeaderMap, HeaderValue};
+use lilyco::{
+    prelude::{DenyElevated, GateDecision, GateRequest, Registry, SafetyPolicy, SafetyTier},
+    rapid::{ApiError, Config, Operation, RapidApp},
+    Backend,
+};
+use model::{Play, Settings, Step};
+use rapid_core::FieldError;
+use uuid::Uuid;
+
+use self::{
+    data::{Catalog, Page, Records},
+    engine::{Engine, Failure},
+};
+
+struct NativePolicy;
+
+impl SafetyPolicy for NativePolicy {
+    fn check(&self, request: GateRequest<'_>) -> GateDecision {
+        if request.tier == SafetyTier::ReadOnly
+            || matches!(
+                request.command,
+                "native-launch" | "native-step" | "native-play" | "native-stop" | "native-capture"
+            )
+        {
+            return GateDecision::Allow;
+        }
+        DenyElevated.check(request)
+    }
+}
+
+pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
+    let settings_file = settings_path()?;
+    let settings: Settings = toml::from_str(&fs::read_to_string(settings_file)?)?;
+    let rapid = Config::load(&settings.rapid)?;
+    if !rapid.http.address.ip().is_loopback() {
+        return Err("lgame requires a loopback Rapid listener".into());
+    }
+    let catalog = Catalog::new(&settings.game.source)?;
+    let engine = Engine::new(settings)?;
+    let state_dir = engine.session().to_path_buf();
+    let database = state_dir.join("runs.sqlite3");
+    let mut rapid = rapid;
+    rapid.storage.path = database.clone();
+    let api = operations(engine, catalog.clone(), database)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let runtime = tokio::runtime::Runtime::new()?;
+    let application = runtime
+        .block_on(api.connect(&rapid))?
+        .map_router(|router| {
+            web::attach(router, catalog, token.clone(), state_dir.join("frame.png"))
+        })
+        .with_credentials(local_headers(&token)?);
+
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--dashboard" | "--http"))
+    {
+        return Ok(runtime.block_on(web::serve(
+            application.router(),
+            rapid.http.address,
+            &state_dir,
+            &token,
+        ))?);
+    }
+
+    let mut registry = Registry::new().with_policy(Arc::new(NativePolicy));
+    application.register_commands(&mut registry)?;
+    match lilyco::detect_registry_backend() {
+        Backend::Mcp => lilyco::serve_mcp(registry),
+        Backend::Web => lilyco::run_web_registry("lgame", registry),
+        Backend::Cli => lilyco::run_cli_registry_from("lgame", registry, args),
+        _ => lilyco::run_tui_registry("lgame", registry),
+    }
+    Ok(())
+}
+
+fn settings_path() -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(path) = std::env::var_os("LGAME_CONFIG") {
+        return Ok(path.into());
+    }
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or("set LGAME_CONFIG to the path of the local game configuration")?;
+    Ok(root.join("lilyco-game/blacksouls.toml"))
+}
+
+fn local_headers(token: &str) -> Result<HeaderMap, axum::http::header::InvalidHeaderValue> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_static("localhost"));
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}"))?,
+    );
+    Ok(headers)
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, ApiError> {
+    match tokio::task::spawn_blocking(job).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => {
+            eprintln!("[lgame] {error}");
+            let (field, reason) = match error {
+                Failure::NotRunning => ("session", "Start the native game first"),
+                Failure::Busy => ("session", "Another task is controlling the game"),
+                Failure::Timeout(_) => ("session", "Native engine timed out"),
+                Failure::Exited(_) => ("session", "Native engine exited"),
+                Failure::Config(reason) => ("input", reason),
+                _ => ("local", "Local game operation failed. Check the lgame log"),
+            };
+            Err(ApiError::Invalid(FieldError { field, reason }))
+        }
+        Err(error) => {
+            eprintln!("[lgame] {error}");
+            Err(ApiError::Invalid(FieldError {
+                field: "local",
+                reason: "Local task failed",
+            }))
+        }
+    }
+}
+
+fn operations(
+    engine: Engine,
+    catalog: Catalog,
+    database: PathBuf,
+) -> Result<RapidApp, Box<dyn Error>> {
+    let mut api = RapidApp::new();
+    add_actions(&mut api, engine, &database)?;
+    let data = catalog.clone();
+    api.get(
+        Operation::new("game-data", "List RGSS data files"),
+        "/api/data",
+        move || {
+            let data = data.clone();
+            blocking(move || data.data())
+        },
+    )?;
+    let data = catalog.clone();
+    api.get_query(
+        Operation::new("game-records", "Read records from an RGSS data file"),
+        "/api/records",
+        move |query: Records| {
+            let data = data.clone();
+            blocking(move || data.records(query))
+        },
+    )?;
+    api.get_query(
+        Operation::new("game-assets", "Search local image, audio and video assets"),
+        "/api/assets",
+        move |query: Page| {
+            let catalog = catalog.clone();
+            blocking(move || catalog.assets(query))
+        },
+    )?;
+    let history = database.clone();
+    api.get(
+        Operation::new("game-history", "Read recent autoplay runs"),
+        "/api/history",
+        move || {
+            let history = history.clone();
+            blocking(move || play::history(&history))
+        },
+    )?;
+    Ok(api)
+}
+
+fn add_actions(api: &mut RapidApp, engine: Engine, database: &Path) -> Result<(), Box<dyn Error>> {
+    let action = engine.clone();
+    api.post_json(
+        Operation::new("native-capture", "Capture the running game frame"),
+        "/api/capture",
+        move |(): ()| {
+            let action = action.clone();
+            blocking(move || action.capture())
+        },
+    )?;
+    let action = engine.clone();
+    api.get(
+        Operation::new("native-status", "Read the running game state"),
+        "/api/status",
+        move || {
+            let action = action.clone();
+            blocking(move || action.status())
+        },
+    )?;
+    let action = engine.clone();
+    api.post_json(
+        Operation::new("native-launch", "Start the local game on mkxp-z"),
+        "/api/launch",
+        move |(): ()| {
+            let action = action.clone();
+            blocking(move || action.launch())
+        },
+    )?;
+    let action = engine.clone();
+    api.post_json(
+        Operation::new("native-step", "Send one button to the managed game"),
+        "/api/step",
+        move |input: Step| {
+            let action = action.clone();
+            blocking(move || action.step(input))
+        },
+    )?;
+    let action = engine.clone();
+    let db = database.to_path_buf();
+    api.post_json(
+        Operation::new(
+            "native-play",
+            "Automatically explore until a choice, scene or step limit",
+        ),
+        "/api/play",
+        move |input: Play| {
+            let action = action.clone();
+            let db = db.clone();
+            blocking(move || play::run(&action, &db, input))
+        },
+    )?;
+    api.post_json(
+        Operation::new("native-stop", "Close the managed game window"),
+        "/api/stop",
+        move |(): ()| {
+            let engine = engine.clone();
+            blocking(move || engine.stop())
+        },
+    )?;
+    Ok(())
+}

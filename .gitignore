@@ -1,0 +1,11 @@
+/target/
+/config/local.toml
+*.rvdata2
+*.rgss3a
+*.sqlite*
+/Game.exe
+/Audio/
+/Graphics/
+/Movies/
+/Data/
+/Fonts/

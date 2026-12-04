@@ -1,0 +1,13 @@
+session = "/absolute/path/to/private/lgame-session"
+rapid = "/absolute/path/to/lilyco-game/Rapid.toml"
+
+[game]
+source = "/absolute/path/to/your/BLACK SOULS"
+engine = "/absolute/path/to/mkxp-z"
+rtp = "/absolute/path/to/RPGVXAce"
+
+[limits]
+start_timeout_ms = 24000
+input_timeout_ms = 6500
+hold_frames = 14
+max_steps = 32

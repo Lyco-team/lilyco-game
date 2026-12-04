@@ -1,0 +1,175 @@
+const byId = id => document.getElementById(id);
+const token = document.querySelector('meta[name=game-capability]').content;
+let activeTask = false;
+let dataOffset = null;
+let assetOffset = null;
+let assetQuery = "";
+const initialized = new Set();
+
+async function api(path, input) {
+  const headers = {Authorization: `Bearer ${token}`};
+  const options = {headers};
+  if (input !== undefined) {
+    headers["Content-Type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(input);
+  }
+  const response = await fetch(`/api/${path}`, options);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.message || `请求失败（${response.status}）`);
+  return payload;
+}
+
+function notify(message) {
+  byId("notice").hidden = !message;
+  byId("notice").textContent = message;
+}
+
+function showState(state) {
+  byId("connection").textContent = state ? "mkxp-z 已连接" : "游戏未启动";
+  byId("scene").textContent = state?.scene || "—";
+  byId("map").textContent = state?.player?.map_id ?? "—";
+  byId("position").textContent = state?.player ? `${state.player.x}, ${state.player.y}` : "—";
+}
+
+async function refresh() {
+  try { showState(await api("status")); }
+  catch { showState(null); }
+}
+
+const reasons = {
+  step_limit: "达到步数上限", choice: "等待选择", blocked: "道路受阻",
+  unsupported_scene: "等待人工操作", input_error: "输入中止",
+};
+
+async function history() {
+  const runs = await api("history");
+  byId("history").replaceChildren();
+  if (runs.length === 0) byId("history").textContent = "暂无记录";
+  for (const run of runs.slice(0, 10)) {
+    const item = document.createElement("li");
+    item.textContent = `${run.keys.length} 步 · ${reasons[run.reason] ?? run.reason} · ${run.end.scene}`;
+    byId("history").append(item);
+  }
+}
+
+async function run(path, input) {
+  if (activeTask) return;
+  activeTask = true;
+  document.querySelectorAll("[data-panel=tasks] button").forEach(button => { button.disabled = true; });
+  notify("任务正在执行");
+  try {
+    const result = await api(path, input);
+    if (path === "play") {
+      showState(result.end);
+      await history();
+      notify(`${result.keys.length} 步 · ${reasons[result.reason] ?? result.reason}`);
+    } else {
+      showState(path === "stop" ? null : result);
+      if (path === "capture") {
+        const frame = document.createElement("img");
+        frame.alt = "当前游戏画面";
+        frame.src = "/frame.png?t=" + Date.now();
+        byId("live-frame").replaceChildren(frame);
+        byId("live-frame").hidden = false;
+      }
+      notify("");
+    }
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    activeTask = false;
+    document.querySelectorAll("[data-panel=tasks] button").forEach(button => { button.disabled = false; });
+  }
+}
+
+async function dataFiles() {
+  const rows = await api("data");
+  for (const {path} of rows) {
+    const option = document.createElement("option");
+    option.value = path;
+    option.textContent = path.replace(/^Data\//, "");
+    byId("data-file").append(option);
+  }
+  await dataRecords();
+}
+
+function listItem(text, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.addEventListener("click", action);
+  return button;
+}
+
+async function dataRecords(append = false) {
+  if (!byId("data-file").value) return;
+  const query = new URLSearchParams({file: byId("data-file").value, offset: String(append ? dataOffset : 0)});
+  const page = await api(`records?${query}`);
+  if (!append) {
+    byId("records").replaceChildren();
+    byId("record-detail").textContent = "选择一条记录";
+  }
+  byId("data-count").textContent = `${page.total} 条记录`;
+  for (const item of page.items) {
+    const fields = item.value?.fields;
+    const name = fields?.["@name"] ?? fields?.name ?? item.value?.name ?? "";
+    byId("records").append(listItem(`${item.id}  ${typeof name === "string" ? name : ""}`, () => {
+      byId("record-detail").textContent = JSON.stringify(item.value, null, 2);
+    }));
+  }
+  dataOffset = page.next;
+  byId("more-data").hidden = dataOffset === null;
+}
+
+async function assetList(append = false) {
+  const query = new URLSearchParams({search: assetQuery, offset: String(append ? assetOffset : 0)});
+  const page = await api(`assets?${query}`);
+  if (!append) byId("assets").replaceChildren();
+  if (!page.items.length) byId("assets").textContent = "没有匹配的素材";
+  for (const item of page.items) {
+    byId("assets").append(listItem(item.path, () => preview(item.path)));
+  }
+  assetOffset = page.next;
+  byId("more-assets").hidden = assetOffset === null;
+}
+
+function preview(path) {
+  const isImage = /\.(png|jpe?g|gif|webp|bmp)$/i.test(path);
+  const media = document.createElement(isImage ? "img" : /\.(mp4|webm)$/i.test(path) ? "video" : "audio");
+  if (isImage) media.alt = path;
+  else media.controls = true;
+  media.src = `/media/${path.split("/").map(encodeURIComponent).join("/")}`;
+  byId("asset-name").textContent = path;
+  byId("asset-preview").replaceChildren(media);
+}
+
+const tryRead = async read => { try { await read(); } catch (error) { notify(error.message); } };
+document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => {
+  const tab = button.dataset.tab;
+  notify("");
+  document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-selected", String(item === button)));
+  document.querySelectorAll("[data-panel]").forEach(panel => { panel.hidden = panel.dataset.panel !== tab; });
+  if (initialized.has(tab)) return;
+  initialized.add(tab);
+  if (tab === "data") void tryRead(dataFiles);
+  if (tab === "assets") void tryRead(assetList);
+}));
+document.querySelectorAll("[data-operation]").forEach(button => button.addEventListener("click", () => run(button.dataset.operation, null)));
+document.querySelectorAll("[data-key]").forEach(button => button.addEventListener("click", () => run("step", {key: button.dataset.key})));
+byId("refresh").addEventListener("click", refresh);
+byId("play").addEventListener("submit", event => {
+  event.preventDefault();
+  void run("play", {steps: Number(new FormData(event.currentTarget).get("steps"))});
+});
+byId("data-file").addEventListener("change", () => tryRead(dataRecords));
+byId("more-data").addEventListener("click", () => tryRead(() => dataRecords(true)));
+byId("more-assets").addEventListener("click", () => tryRead(() => assetList(true)));
+byId("asset-search").addEventListener("submit", event => {
+  event.preventDefault();
+  assetQuery = byId("asset-query").value.trim();
+  void tryRead(assetList);
+});
+void refresh();
+void tryRead(history);
+setInterval(() => { if (!activeTask) void refresh(); }, 3500);
