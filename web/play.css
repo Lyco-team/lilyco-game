@@ -2,6 +2,8 @@
 .play-device { margin: .5rem 0; color: var(--muted, #b9b1c2); font-size: .82rem; overflow-wrap: anywhere; }
 [data-key] { touch-action: none; user-select: none; }
 .play-open { overflow: hidden; }
+.play-open > [inert] { visibility: hidden; }
+#live-frame { contain: paint; }
 
 .play-stage {
   --pad-edge: clamp(44px, 8.5vh, 66px);

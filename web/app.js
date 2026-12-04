@@ -54,7 +54,8 @@ async function refresh() {
 
 function showObservation(observation) {
   showState(observation?.state);
-  showActions(observation);
+  lastObservation = observation;
+  if (!player?.isOpen()) showActions(observation);
   player?.update(observation);
   updateLiveImage(!!observation);
 }
@@ -322,7 +323,13 @@ function tap(key) {
 }
 bindHeldButtons(document.querySelectorAll("[data-key]"), canHold, key => holdInputs.set("touch", key), button => tap(button.dataset.key));
 player = createPlayer({frame:byId("live-frame"), expand:byId("expand-play"), indicator:byId("play-device"), naming:byId("name-form")}, {
-  hold:holdInputs.set, canHold, tap, enabled, modeChanged:updateLiveImage
+  hold:holdInputs.set, canHold, tap, enabled,
+  modeChanged() {
+    updateLiveImage();
+    if (!player.isOpen()) setTimeout(() => {
+      if (!player.isOpen()) showActions(lastObservation);
+    }, 0);
+  }
 });
 const arrowKeys = {ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", Escape:"cancel"};
 let heldKeys = [];

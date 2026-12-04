@@ -1,3 +1,5 @@
+import {streamFrames} from "./frames.js";
+
 export function gameEvents(token, {observation, connection, unavailable}) {
   let controller;
   let retry;
@@ -58,45 +60,12 @@ export function gameEvents(token, {observation, connection, unavailable}) {
 
 const previews = new WeakMap();
 
-async function readJpegs(response, signal, onFrame) {
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = new Uint8Array();
-  let length = null;
-  for (;;) {
-    const {value, done} = await reader.read();
-    if (done || signal.aborted) return;
-    const joined = new Uint8Array(buffer.length + value.length);
-    joined.set(buffer);
-    joined.set(value, buffer.length);
-    buffer = joined;
-    for (;;) {
-      if (length === null) {
-        const prefix = decoder.decode(buffer.subarray(0, 512));
-        const end = prefix.indexOf("\r\n\r\n");
-        if (end < 0) {
-          if (buffer.length >= 512) throw Error("Invalid frame header");
-          break;
-        }
-        const header = prefix.slice(0, end);
-        length = Number(header.match(/Content-Length: (\d+)/i)?.[1]);
-        if (!(length > 0 && length <= 2_000_000)) throw Error("Invalid frame size");
-        buffer = buffer.slice(end + 4);
-      }
-      if (buffer.length < length) break;
-      onFrame(new Blob([buffer.subarray(0, length)], {type:"image/jpeg"}));
-      buffer = buffer.slice(length);
-      length = null;
-    }
-  }
-}
-
 export function liveImage(container, enabled) {
   let preview = previews.get(container);
   if (!enabled) {
     if (preview) {
-      preview.request?.abort();
-      preview.request = null;
+      preview.stop?.();
+      preview.stop = null;
     }
     return null;
   }
@@ -105,62 +74,81 @@ export function liveImage(container, enabled) {
     canvas.dataset.liveCanvas = "";
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", "游戏实时画面");
-    preview = {canvas, request:null};
+    const renderer = canvas.getContext("bitmaprenderer");
+    preview = {canvas, renderer, context:renderer ? null : canvas.getContext("2d", {alpha:false}), stop:null};
     previews.set(container, preview);
   }
-  if (preview.request) return preview.canvas;
+  const {canvas, renderer, context} = preview;
+  if (preview.stop) return canvas;
+
   const request = new AbortController();
-  preview.request = request;
   const signal = request.signal;
-  let latest;
-  let painting = false;
+  let worker;
+  let pending;
+  let usingFallback = false;
 
-  async function paint() {
-    if (painting) return;
-    painting = true;
+  function draw(bitmap) {
     try {
-      while (latest && !signal.aborted) {
-        const frame = latest;
-        latest = null;
-        const bitmap = await createImageBitmap(frame);
-        if (!signal.aborted) {
-          const {canvas} = preview;
-          if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-          if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-          canvas.getContext("2d", {alpha:false}).drawImage(bitmap, 0, 0);
-          if (!canvas.isConnected) {
-            container.hidden = false;
-            container.replaceChildren(canvas);
-            canvas.dispatchEvent(new Event("load"));
-          }
-        }
-        bitmap.close();
+      if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+      if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+      if (renderer) renderer.transferFromImageBitmap(bitmap);
+      else context.drawImage(bitmap, 0, 0);
+      if (!canvas.isConnected) {
+        container.hidden = false;
+        container.replaceChildren(canvas);
+        canvas.dispatchEvent(new Event("load"));
       }
-    } catch (error) {
-      console.debug("Lilyco frame decode", error.message);
     } finally {
-      painting = false;
+      bitmap.close();
     }
   }
 
-  async function stream() {
-    while (!signal.aborted) {
-      try {
-        const response = await fetch("/live-frame", {signal});
-        if (response.status === 404 || response.status === 409) return;
-        if (!response.ok || !response.body) throw Error("Live frame connection failed");
-        await readJpegs(response, signal, frame => {
-          latest = frame;
-          void paint();
-        });
-      } catch (error) {
-        if (!signal.aborted) console.debug("Lilyco frame connection", error.message);
-      }
-      if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 500));
-    }
+  function present(bitmap) {
+    return new Promise(resolve => {
+      const raf = requestAnimationFrame(() => {
+        pending = null;
+        try { draw(bitmap); }
+        catch (error) { console.debug("Lilyco frame paint", error.message); }
+        finally { resolve(); }
+      });
+      pending = () => {
+        cancelAnimationFrame(raf);
+        bitmap.close();
+        resolve();
+      };
+    });
   }
-  void stream();
-  return preview.canvas;
+
+  function fallback() {
+    if (usingFallback || signal.aborted) return;
+    usingFallback = true;
+    pending?.();
+    pending = null;
+    worker?.terminate();
+    worker = null;
+    void streamFrames(signal, present);
+  }
+
+  preview.stop = () => {
+    request.abort();
+    worker?.terminate();
+    worker = null;
+    pending?.();
+  };
+  try {
+    worker = new Worker("/frames.js", {type:"module"});
+    worker.onerror = fallback;
+    worker.onmessage = async ({data:bitmap}) => {
+      if (!bitmap) { fallback(); return; }
+      if (signal.aborted) { bitmap.close(); return; }
+      const current = worker;
+      await present(bitmap);
+      if (worker && worker === current) worker.postMessage("presented");
+    };
+  } catch {
+    fallback();
+  }
+  return canvas;
 }
 
 export function heldMovement(send) {
