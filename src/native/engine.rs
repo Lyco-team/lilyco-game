@@ -26,6 +26,8 @@ pub enum Failure {
     Busy,
     #[error("Invalid setting: {0}")]
     Config(&'static str),
+    #[error("Game rejected the operation: {0}")]
+    Game(String),
     #[error("Native engine timed out. See {0}")]
     Timeout(PathBuf),
     #[error("The native engine exited before it answered. See {0}")]
@@ -45,6 +47,7 @@ pub struct Engine(Arc<Settings>);
 struct Reply {
     id: String,
     state: Snapshot,
+    error: Option<String>,
 }
 
 impl Engine {
@@ -163,6 +166,17 @@ impl Engine {
         self.request("capture", 1)
     }
 
+    pub fn enter_name(&self, input: String) -> Result<Snapshot, Failure> {
+        let name = input.trim();
+        if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
+            return Err(Failure::Config(
+                "enter a name with up to 32 printable characters",
+            ));
+        }
+        let _guard = self.lock()?;
+        self.transmit(json!({"key": "name", "text": name}))
+    }
+
     fn is_managed(&self, pid: u32) -> bool {
         fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
@@ -175,17 +189,25 @@ impl Engine {
     }
 
     fn request(&self, key: impl Serialize, frames: u8) -> Result<Snapshot, Failure> {
+        self.transmit(json!({"key": key, "frames": frames}))
+    }
+
+    fn transmit(&self, mut command: serde_json::Value) -> Result<Snapshot, Failure> {
         let before = self.status()?;
         let id = Uuid::new_v4().to_string();
+        command["id"] = json!(&id);
         let request = self.session().join("request.json");
         if request.exists() {
             return Err(Failure::Busy);
         }
-        write_json(&request, &json!({"id": id, "key": key, "frames": frames}))?;
+        write_json(&request, &command)?;
         let expires = Instant::now() + Duration::from_millis(self.0.limits.input_timeout_ms);
         while Instant::now() < expires {
             if let Ok(reply) = read_json::<Reply>(&self.session().join("reply.json")) {
                 if reply.id == id {
+                    if let Some(error) = reply.error {
+                        return Err(Failure::Game(error));
+                    }
                     return Ok(reply.state);
                 }
             }

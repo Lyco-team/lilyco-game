@@ -28,6 +28,7 @@ function notify(message) {
 function showState(state) {
   byId("connection").textContent = state ? "mkxp-z 已连接" : "游戏未启动";
   byId("scene").textContent = state?.scene || "—";
+  byId("name-form").hidden = state?.scene !== "Scene_Name";
   byId("map").textContent = state?.player?.map_id ?? "—";
   byId("position").textContent = state?.player ? `${state.player.x}, ${state.player.y}` : "—";
 }
@@ -158,6 +159,10 @@ document.querySelectorAll("[data-tab]").forEach(button => button.addEventListene
 document.querySelectorAll("[data-operation]").forEach(button => button.addEventListener("click", () => run(button.dataset.operation, null)));
 document.querySelectorAll("[data-key]").forEach(button => button.addEventListener("click", () => run("step", {key: button.dataset.key})));
 byId("refresh").addEventListener("click", refresh);
+byId("name-form").addEventListener("submit", event => {
+  event.preventDefault();
+  void run("name", {name: new FormData(event.currentTarget).get("name")});
+});
 byId("play").addEventListener("submit", event => {
   event.preventDefault();
   void run("play", {steps: Number(new FormData(event.currentTarget).get("steps"))});

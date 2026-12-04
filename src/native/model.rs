@@ -53,6 +53,12 @@ pub struct Play {
     pub steps: u8,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Name {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema, Serialize)]
 pub struct Position {
     pub map_id: u32,

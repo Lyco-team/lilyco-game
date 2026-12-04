@@ -48,10 +48,34 @@ module LilycoBlackSouls
       publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot })
       return
     end
+    if request['key'] == 'name'
+      error = submit_name(request['text'])
+      state = snapshot
+      publish('state.json', state)
+      publish('reply.json', { 'id' => request.fetch('id'), 'state' => state, 'error' => error })
+      return
+    end
     return unless BUTTONS.key?(request['key']) && (1..120).include?(request['frames'])
 
     @active = request
     @remaining = request.fetch('frames')
+  end
+
+  def self.submit_name(text)
+    scene = SceneManager.scene
+    return 'The game is not accepting a name' unless scene.is_a?(Scene_Name)
+
+    edit = scene.instance_variable_get(:@edit_window)
+    max = scene.instance_variable_get(:@max_char)
+    unless text.is_a?(String) && text.length.between?(1, max)
+      return 'The name is too long for this game'
+    end
+    while edit.back
+      # Use the original name editor to clear the current entry.
+    end
+    text.each_char { |char| edit.add(char) }
+    scene.send(:on_input_ok)
+    nil
   end
 
   def self.save_frame

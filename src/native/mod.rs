@@ -17,7 +17,7 @@ use lilyco::{
     rapid::{ApiError, Config, Operation, RapidApp},
     Backend,
 };
-use model::{Play, Settings, Step};
+use model::{Name, Play, Settings, Step};
 use rapid_core::FieldError;
 use uuid::Uuid;
 
@@ -33,7 +33,12 @@ impl SafetyPolicy for NativePolicy {
         if request.tier == SafetyTier::ReadOnly
             || matches!(
                 request.command,
-                "native-launch" | "native-step" | "native-play" | "native-stop" | "native-capture"
+                "native-launch"
+                    | "native-step"
+                    | "native-play"
+                    | "native-stop"
+                    | "native-capture"
+                    | "native-name"
             )
         {
             return GateDecision::Allow;
@@ -122,6 +127,7 @@ async fn blocking<T: Send + 'static>(
                 Failure::Timeout(_) => ("session", "Native engine timed out"),
                 Failure::Exited(_) => ("session", "Native engine exited"),
                 Failure::Config(reason) => ("input", reason),
+                Failure::Game(_) => ("input", "The game rejected that input"),
                 _ => ("local", "Local game operation failed. Check the lgame log"),
             };
             Err(ApiError::Invalid(FieldError { field, reason }))
@@ -182,6 +188,15 @@ fn operations(
 }
 
 fn add_actions(api: &mut RapidApp, engine: Engine, database: &Path) -> Result<(), Box<dyn Error>> {
+    let naming = engine.clone();
+    api.post_json(
+        Operation::new("native-name", "Submit a name at the open name-entry screen"),
+        "/api/name",
+        move |input: Name| {
+            let naming = naming.clone();
+            blocking(move || naming.enter_name(input.name))
+        },
+    )?;
     let action = engine.clone();
     api.post_json(
         Operation::new("native-capture", "Capture the running game frame"),

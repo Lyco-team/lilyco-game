@@ -40,6 +40,10 @@
           <button data-operation="stop">关闭游戏</button>
           <button data-operation="capture">抓取画面</button>
         </div>
+        <form id="name-form" class="actions" hidden>
+          <label>角色名 <input name="name" maxlength="32" required></label>
+          <button>确定名字</button>
+        </form>
         <div id="live-frame" class="preview" hidden></div>
         <div class="controls" aria-label="游戏输入">
           <button class="up" data-key="up" aria-label="向上">↑</button>
