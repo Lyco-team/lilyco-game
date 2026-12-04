@@ -72,6 +72,7 @@ pub struct SceneUi {
     pub busy: bool,
     pub choice: bool,
     pub time_ms: u64,
+    pub name_limit: Option<u8>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, Serialize)]

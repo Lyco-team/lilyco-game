@@ -109,10 +109,12 @@ module LilycoBlackSouls
   def self.snapshot
     scene = SceneManager.scene
     name = scene ? scene.class.name : 'starting'
+    limit = scene.instance_variable_get(:@max_char) if name == 'Scene_Name'
     {
       'pid' => Process.pid, 'scene' => name, 'player' => (position if name == 'Scene_Map'),
       'ui' => { 'busy' => !!($game_message && $game_message.busy?),
                 'choice' => !!($game_message && $game_message.choice?),
+                'name_limit' => limit,
                 'time_ms' => (Time.now.to_f * 1_000).to_i }
     }
   end

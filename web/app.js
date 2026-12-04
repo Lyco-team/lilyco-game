@@ -29,6 +29,10 @@ function showState(state) {
   byId("connection").textContent = state ? "mkxp-z 已连接" : "游戏未启动";
   byId("scene").textContent = state?.scene || "—";
   byId("name-form").hidden = state?.scene !== "Scene_Name";
+  if (state?.ui?.name_limit) {
+    byId("name-form").elements.namedItem("name").maxLength = state.ui.name_limit;
+    byId("name-label").firstChild.textContent = `角色名（最多 ${state.ui.name_limit} 字） `;
+  }
   byId("map").textContent = state?.player?.map_id ?? "—";
   byId("position").textContent = state?.player ? `${state.player.x}, ${state.player.y}` : "—";
 }

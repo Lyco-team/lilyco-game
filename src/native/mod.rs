@@ -127,6 +127,9 @@ async fn blocking<T: Send + 'static>(
                 Failure::Timeout(_) => ("session", "Native engine timed out"),
                 Failure::Exited(_) => ("session", "Native engine exited"),
                 Failure::Config(reason) => ("input", reason),
+                Failure::Game(reason) if reason == "The name is too long for this game" => {
+                    ("name", "The name is too long for the current game screen")
+                }
                 Failure::Game(_) => ("input", "The game rejected that input"),
                 _ => ("local", "Local game operation failed. Check the lgame log"),
             };
