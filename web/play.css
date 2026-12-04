@@ -90,6 +90,10 @@
 
 @media (orientation: landscape) and (max-height: 570px) {
   .play-stage { --pad-edge: 44px; grid-template-rows: auto minmax(0, 1fr); }
-  .play-controls { position: absolute; inset: auto max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); pointer-events: none; z-index: 2; }
-  .play-controls .play-key { pointer-events: auto; background: color-mix(in srgb, #201b29 74%, transparent); }
+  .play-stage:has(.play-controls:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .35rem; }
+  .play-toolbar { grid-column: 1 / -1; }
+  .play-stage:has(.play-controls:not([hidden])) .play-media { grid-area: 2 / 2; }
+  .play-controls:not([hidden]) { display: contents; }
+  .play-controls .play-dpad { grid-area: 2 / 1; align-self: end; }
+  .play-controls .play-buttons { grid-area: 2 / 3; align-self: end; grid-template-columns: minmax(44px, 1fr); }
 }
