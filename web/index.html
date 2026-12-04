@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="game-capability" content="__CAPABILITY__">
   <title>Lilyco Game · BLACK SOULS</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/play.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -44,7 +45,11 @@
           <label id="name-label">角色名 <input name="name" maxlength="32" required></label>
           <button>确定名字</button>
         </form>
-        <label><input type="checkbox" id="auto-capture" checked> 实时画面</label>
+        <div class="actions">
+          <label><input type="checkbox" id="auto-capture" checked> 实时画面</label>
+          <button type="button" class="play-entry" id="expand-play" disabled>全屏游玩</button>
+        </div>
+        <p class="play-device" id="play-device" role="status">方向键 · 确定 · 返回</p>
         <div id="live-frame" class="preview" hidden></div>
         <section aria-label="当前可执行的游戏操作">
           <h3>游戏操作</h3>
