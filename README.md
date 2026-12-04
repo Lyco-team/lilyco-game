@@ -56,6 +56,8 @@ WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端
 
 Android/Waydroid 上可以用原生 WebView app 打开同一个 dashboard，实时画面和屏幕按键都能操作托管游戏。完整流程和可重复的冒烟测试见 [Android / Waydroid 冒烟测试](docs/android-waydroid.md)。
 
+手机不想连电脑时，还有独立的安卓版：[lilyco-game-android](https://github.com/Lyco-team/lilyco-game-android) 把同一组 `engine/*.rb` 打进 mkxp-z 安卓端，游戏目录放到 `/sdcard/mkxp-z/<名字>` 后直接开玩，侧边抽屉里的 Trainer 提供和 WebUI 修改器一样的能力。APK 由 GitHub Actions 构建并用与 WebView 相同的发布密钥签名，见[发布页](https://github.com/Lyco-team/lilyco-game-android/releases)。
+
 ## Lilyco 接口
 
 ```sh
