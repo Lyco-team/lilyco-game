@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
 
 const HEADER: &[u8; 7] = b"RGSSAD\0";
@@ -114,6 +114,12 @@ impl Archive {
     }
 
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
+        let mut result = Vec::new();
+        self.copy_to(name, &mut result)?;
+        Ok(result)
+    }
+
+    pub fn copy_to(&mut self, name: &str, output: &mut impl Write) -> Result<()> {
         let i = *self
             .index
             .get(name)
@@ -127,10 +133,17 @@ impl Archive {
             )));
         }
         self.stream.seek(SeekFrom::Start(entry.offset as u64))?;
-        let mut buf = vec![0u8; entry.size as usize];
-        self.stream.read_exact(&mut buf)?;
-        decrypt_in_place(&mut buf, entry.start_magic);
-        Ok(buf)
+        let mut buf = [0; 32 * 1024];
+        let mut remaining = entry.size as usize;
+        let mut magic = entry.start_magic;
+        while remaining > 0 {
+            let length = remaining.min(buf.len());
+            self.stream.read_exact(&mut buf[..length])?;
+            decrypt_in_place(&mut buf[..length], &mut magic);
+            output.write_all(&buf[..length])?;
+            remaining -= length;
+        }
+        Ok(())
     }
 }
 
@@ -139,7 +152,15 @@ fn safe_name(raw: &[u8]) -> Result<String> {
         String::from_utf8(raw.to_vec()).map_err(|_| Error::BadIndex("文件名不是 UTF-8".into()))?;
     let normalized = s.replace('\\', "/");
     let path = Path::new(&normalized);
-    if path.is_absolute()
+    if normalized.is_empty()
+        || normalized.split('/').any(|segment| {
+            segment.is_empty()
+                || segment.ends_with(['.', ' '])
+                || segment.contains([':', '<', '>', '|', '"', '*', '?'])
+                || segment.chars().any(char::is_control)
+                || windows_device_name(segment)
+        })
+        || path.is_absolute()
         || path.components().any(|c| {
             matches!(
                 c,
@@ -150,6 +171,22 @@ fn safe_name(raw: &[u8]) -> Result<String> {
         return Err(Error::UnsafeName(normalized));
     }
     Ok(normalized)
+}
+
+fn windows_device_name(segment: &str) -> bool {
+    let name = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || matches!(
+        name.strip_prefix("COM")
+            .or_else(|| name.strip_prefix("LPT")),
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
 }
 
 fn read_index_v3(stream: &mut File, file_len: u64) -> Result<Vec<Entry>> {
@@ -230,15 +267,37 @@ fn read_index_v1_v2(stream: &mut File, file_len: u64) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn decrypt_in_place(buf: &mut [u8], start_magic: u32) {
-    let mut magic = start_magic;
+fn decrypt_in_place(buf: &mut [u8], magic: &mut u32) {
     let chunks = buf.len() / 4;
     for chunk in buf[..chunks * 4].chunks_exact_mut(4) {
-        let key = advance_magic(&mut magic);
+        let key = advance_magic(magic);
         let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ key;
         chunk.copy_from_slice(&v.to_le_bytes());
     }
     for (i, b) in buf[chunks * 4..].iter_mut().enumerate() {
-        *b ^= (magic >> (i * 8)) as u8;
+        *b ^= (*magic >> (i * 8)) as u8;
     }
+}
+
+#[cfg(test)]
+pub(crate) fn write_test_archive(path: &Path, name: &str, data: &[u8]) {
+    let init = 0x6343_u32;
+    let index_key = init.wrapping_mul(9).wrapping_add(3);
+    let data_key = 0xDEAD_CAFE_u32;
+    let mut bytes = b"RGSSAD\0\x03".to_vec();
+    bytes.extend_from_slice(&init.to_le_bytes());
+    let offset = (12 + 16 + name.len() + 4) as u32;
+    for number in [offset, data.len() as u32, data_key, name.len() as u32] {
+        bytes.extend_from_slice(&(number ^ index_key).to_le_bytes());
+    }
+    for (index, byte) in name.bytes().enumerate() {
+        bytes.push(byte ^ index_key.to_le_bytes()[index % 4]);
+    }
+    bytes.extend_from_slice(&index_key.to_le_bytes());
+    let mut key = data_key;
+    for chunk in data.chunks(4) {
+        let word = advance_magic(&mut key).to_le_bytes();
+        bytes.extend(chunk.iter().zip(word).map(|(byte, mask)| byte ^ mask));
+    }
+    std::fs::write(path, bytes).unwrap();
 }

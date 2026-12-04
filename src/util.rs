@@ -28,6 +28,7 @@ pub fn allowed_roots() -> Vec<PathBuf> {
             .filter(|p| p.is_absolute())
             .collect(),
         None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| vec![PathBuf::from(h).join("Games")])
             .unwrap_or_default(),
     }

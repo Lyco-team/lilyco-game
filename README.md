@@ -1,10 +1,10 @@
 # Lilyco Game
 
-用 Lilyco 的 CLI、MCP 和浏览器操作本机 RPG Maker 游戏。BLACK SOULS 通过 Linux 上的 mkxp-z 启动，运行玩家本机的原游戏脚本、地图和素材。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。
+用 Lilyco 的 CLI、MCP 和浏览器操作本机 RPG Maker 游戏。BLACK SOULS 通过本机 mkxp-z 启动，运行玩家本机的原游戏脚本、地图和素材。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。
 
 ## 本机运行
 
-准备自己的 BLACK SOULS 游戏目录、RPG Maker VX Ace RTP，以及 [mkxp-z Linux x86-64 构建](https://github.com/mkxp-z/mkxp-z/actions)。引擎目录包含可执行的 `mkxp-z.x86_64`、`stdlib/` 和 `scripts/preload/`。验证使用了 mkxp-z 的 `a8f9d9e` 构建和已解包的 `Data/Scripts.rvdata2`。如果手上的游戏是 `.rgss3a` 归档，先用现有 `lgame unpack` 解包自己的归档，保留同一安装的其他文件。
+准备自己的 BLACK SOULS 游戏目录、RPG Maker VX Ace RTP，以及对应系统的 [mkxp-z 独立构建](https://github.com/mkxp-z/mkxp-z/actions)。引擎目录包含可执行文件、`stdlib/` 和 `scripts/preload/`。如果安装目录含一份 `.rgss3a`，工作台会在私有会话中解包。也可以单独使用 `lgame unpack` 导出归档条目。参见[跨平台运行和导出](docs/runtime.md)。
 
 复制 [应用配置](config/blacksouls.example.toml) 和 [Rapid 配置](config/Rapid.toml)，填写真实绝对路径。默认从 `~/.config/lilyco-game/blacksouls.toml` 读取，也可以用 `LGAME_CONFIG` 指向其他文件。会话目录的父目录应已存在，游戏素材会复制到应用私有的会话目录。
 
@@ -25,6 +25,7 @@ lgame --native --dashboard
 | `game-act` | POST `/api/game/act` | 按语义执行动作 |
 | `game-scenes` | GET `/api/game/scenes` | 获取本机游戏加载的场景类和当前场景 |
 | `game-window` | GET `/api/game/window?window=…&offset=256` | 读取当前窗口的后续选项 |
+| `game-dump` | POST `/api/game/dump` | 导出本机游戏数据、脚本和接口契约 |
 | `game-route` | GET `/api/game/route?x=11&y=9` | 使用现行地图的通行规则规划路径 |
 | `game-flags` | GET `/api/game/flags?kind=variable` | 查看有编辑器名称的开关及变量 |
 | `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
@@ -38,7 +39,7 @@ lgame --native --dashboard
 
 `game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 
-原生进程在 Linux 上运行。WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的 Linux 主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
+WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的桌面主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
 
 ## Lilyco 接口
 
@@ -57,7 +58,7 @@ lgame --native native-stop --input null
 
 - Rust 通过私有目录中的原子消息文件向 mkxp-z 发送语义命令。Ruby 扩展调用原游戏的地图移动、事件、对话和窗口处理，并在 mkxp-z 内索引已加载的脚本方法。
 - 数据读取使用 [alox-48](https://github.com/Speak2Erase/alox-48) 解析 Ruby Marshal。资产预览读取选定游戏目录中的媒体文件。
-- 原生支持针对 Linux x86-64 构建。游戏和 mkxp-z 引擎分开安装。
+- 桌面适配覆盖 Linux、Windows 和 macOS，游戏和 mkxp-z 引擎分开安装。CI 在这三个系统上运行 Rust 回归测试。
 
 ```sh
 cargo fmt --all -- --check

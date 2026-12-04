@@ -52,6 +52,10 @@ impl Catalog {
         })
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn data(&self) -> Result<Vec<Item>, Failure> {
         let mut found = Vec::new();
         self.walk(&self.root.join("Data"), &mut found, |path| {
@@ -177,7 +181,11 @@ impl Catalog {
                     .strip_prefix(&self.root)
                     .map_err(|_| Failure::Config("game file is outside its root"))?;
                 found.push(Item {
-                    path: relative.to_string_lossy().into_owned(),
+                    path: relative
+                        .iter()
+                        .map(|part| part.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
                     bytes: entry.metadata()?.len(),
                 });
             }
@@ -303,6 +311,7 @@ mod tests {
         assert_eq!(page.items[0]["value"], "Starter item");
     }
 
+    #[cfg(unix)]
     #[test]
     fn media_does_not_follow_symlinks_outside_its_section() {
         let directory = tempfile::tempdir().unwrap();

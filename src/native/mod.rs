@@ -1,6 +1,9 @@
 mod data;
+mod dump;
 mod engine;
 mod model;
+mod package;
+mod platform;
 mod play;
 mod semantic;
 mod web;
@@ -9,10 +12,13 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::{
+    body,
+    http::{header, HeaderMap, HeaderValue, Request},
+};
 use lilyco::{
     prelude::{DenyElevated, GateDecision, GateRequest, Registry, SafetyPolicy, SafetyTier},
     rapid::{ApiError, Config, Operation, RapidApp},
@@ -20,6 +26,7 @@ use lilyco::{
 };
 use model::{Name, Play, Settings, Step};
 use rapid_core::FieldError;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use self::{
@@ -41,6 +48,7 @@ impl SafetyPolicy for NativePolicy {
                     | "native-capture"
                     | "native-name"
                     | "game-act"
+                    | "game-dump"
             )
         {
             return GateDecision::Allow;
@@ -56,17 +64,22 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     if !rapid.http.address.ip().is_loopback() {
         return Err("lgame requires a loopback Rapid listener".into());
     }
-    let catalog = Catalog::new(&settings.game.source)?;
     let engine = Engine::new(settings)?;
+    let catalog = Catalog::new(&engine.catalog_root()?)?;
     let state_dir = engine.session().to_path_buf();
     let database = state_dir.join("runs.sqlite3");
     let mut rapid = rapid;
     rapid.storage.path = database.clone();
-    let api = operations(engine, catalog.clone(), database)?;
+    let schema = Arc::new(OnceLock::new());
+    let api = operations(engine, catalog.clone(), database, schema.clone())?;
     let token = Uuid::new_v4().simple().to_string();
     let runtime = tokio::runtime::Runtime::new()?;
-    let application = runtime
-        .block_on(api.connect(&rapid))?
+    let application = runtime.block_on(api.connect(&rapid))?;
+    let openapi = runtime.block_on(read_openapi(application.router()))?;
+    schema
+        .set(openapi)
+        .map_err(|_| "game OpenAPI already initialized")?;
+    let application = application
         .map_router(|router| {
             web::attach(router, catalog, token.clone(), state_dir.join("frame.png"))
         })
@@ -95,11 +108,27 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+async fn read_openapi(router: axum::Router) -> Result<serde_json::Value, Box<dyn Error>> {
+    let response = router
+        .oneshot(Request::get("/openapi.json").body(body::Body::empty())?)
+        .await?;
+    if !response.status().is_success() {
+        return Err("Rapid OpenAPI is unavailable".into());
+    }
+    let bytes = body::to_bytes(response.into_body(), 4 * 1024 * 1024).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 fn settings_path() -> Result<PathBuf, Box<dyn Error>> {
     if let Some(path) = std::env::var_os("LGAME_CONFIG") {
         return Ok(path.into());
     }
-    let root = std::env::var_os("XDG_CONFIG_HOME")
+    let platform_root = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+    };
+    let root = platform_root
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("set LGAME_CONFIG to the path of the local game configuration")?;
@@ -151,10 +180,30 @@ fn operations(
     engine: Engine,
     catalog: Catalog,
     database: PathBuf,
+    schema: Arc<OnceLock<serde_json::Value>>,
 ) -> Result<RapidApp, Box<dyn Error>> {
     let mut api = RapidApp::new();
     add_semantic_actions(&mut api, engine.clone())?;
-    add_actions(&mut api, engine, &database)?;
+    add_actions(&mut api, engine.clone(), &database)?;
+    let export_catalog = catalog.clone();
+    api.post_json(
+        Operation::new(
+            "game-dump",
+            "Export local RGSS data, script sources and the complete game API schema",
+        ),
+        "/api/game/dump",
+        move |input: dump::Options| {
+            let engine = engine.clone();
+            let catalog = export_catalog.clone();
+            let schema = schema.clone();
+            blocking(move || {
+                let openapi = schema
+                    .get()
+                    .ok_or(Failure::Config("game OpenAPI is unavailable"))?;
+                dump::create(&engine, &catalog, openapi, input)
+            })
+        },
+    )?;
     let data = catalog.clone();
     api.get(
         Operation::new("game-data", "List RGSS data files"),

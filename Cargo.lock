@@ -1010,6 +1010,7 @@ version = "0.3.0"
 dependencies = [
  "alox-48",
  "axum",
+ "flate2",
  "lilyco",
  "rapid-core",
  "rusqlite",
@@ -1020,6 +1021,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "tower",
  "tower-http",
  "uuid",
 ]
