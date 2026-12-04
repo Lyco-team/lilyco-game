@@ -81,6 +81,10 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             .transpose()
     })?;
     let schema = Arc::new(OnceLock::new());
+    let title = engine.title();
+    let rgss = engine
+        .quick_version()
+        .map(|version| version.label().to_string());
     let api = operations(engine, catalog.clone(), database, schema.clone())?;
     let token = Uuid::new_v4().simple().to_string();
     let application = runtime.block_on(api.connect(&rapid))?;
@@ -89,7 +93,17 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         .set(openapi)
         .map_err(|_| "game OpenAPI already initialized")?;
     let application = application
-        .map_router(|router| web::attach(router, catalog, token.clone(), &state_dir, feed.clone()))
+        .map_router(|router| {
+            web::attach(
+                router,
+                catalog,
+                token.clone(),
+                &title,
+                &rgss.clone().unwrap_or_default(),
+                &state_dir,
+                feed.clone(),
+            )
+        })
         .with_credentials(local_headers(&token)?);
 
     if dashboard {
@@ -137,7 +151,17 @@ fn settings_path() -> Result<PathBuf, Box<dyn Error>> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("set LGAME_CONFIG to the path of the local game configuration")?;
-    Ok(root.join("lilyco-game/blacksouls.toml"))
+    let root = root.join("lilyco-game");
+    let default = root.join("game.toml");
+    if default.exists() {
+        return Ok(default);
+    }
+    // Older installations used a title-specific file name; keep reading it when present.
+    let legacy = root.join("blacksouls.toml");
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(default)
 }
 
 fn local_headers(token: &str) -> Result<HeaderMap, axum::http::header::InvalidHeaderValue> {
@@ -273,6 +297,18 @@ fn add_actions(api: &mut RapidApp, engine: Engine, database: &Path) -> Result<()
         move || {
             let action = action.clone();
             blocking(move || action.status())
+        },
+    )?;
+    let runtime = engine.clone();
+    api.get(
+        Operation::new(
+            "game-runtime",
+            "Read the RGSS generation of the configured game and the script, data and archive names it uses",
+        ),
+        "/api/game/runtime",
+        move || {
+            let runtime = runtime.clone();
+            blocking(move || runtime.runtime())
         },
     )?;
     let action = engine.clone();

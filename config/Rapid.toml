@@ -1,5 +1,5 @@
 [project]
-name = "Lilyco Game — BLACK SOULS"
+name = "Lilyco Game"
 
 [http]
 address = "127.0.0.1:8428"

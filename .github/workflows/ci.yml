@@ -14,8 +14,11 @@ jobs:
       - run: node --check web/app.js
       - run: node --check web/live.js
       - run: node --check web/frames.js
+      - run: node --check web/play.js
       - run: node --test tests/play.test.mjs tests/frames.test.mjs
+      - run: ruby -c engine/bootstrap.rb
       - run: ruby -c engine/bridge.rb
+      - run: ruby -c engine/compat.rb
       - run: ruby -c engine/lease.rb
       - run: ruby -c engine/live.rb
       - run: ruby -c engine/semantic.rb

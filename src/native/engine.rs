@@ -13,16 +13,19 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    model::{Key, Settings, Snapshot, Step},
+    model::{Key, RgssRuntime, Settings, Snapshot, Step},
     package,
     platform::{self, Runtime},
 };
+use crate::rgss::Version;
 
 const HOOK: &str = include_str!("../../engine/bridge.rb");
 const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
 const SCENE_CONTROLS: &str = include_str!("../../engine/scene_controls.rb");
 const LIVE_HOOK: &str = include_str!("../../engine/live.rb");
 const LEASE: &str = include_str!("../../engine/lease.rb");
+const COMPAT: &str = include_str!("../../engine/compat.rb");
+const BOOTSTRAP: &str = include_str!("../../engine/bootstrap.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -95,19 +98,60 @@ impl Engine {
         &self.0.session
     }
 
+    /// Human-readable name of the configured game, for the dashboard header and page title.
+    pub fn title(&self) -> String {
+        self.0
+            .game
+            .source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Game".into())
+    }
+
     pub fn max_steps(&self) -> u8 {
         self.0.limits.max_steps
     }
 
     pub fn catalog_root(&self) -> Result<PathBuf, Failure> {
         let source = fs::canonicalize(&self.0.game.source)?;
-        if source.join(package::SCRIPTS).is_file() && package::archive(&source)?.is_none() {
+        if Version::detect(&source).is_some() && package::archive(&source)?.is_none() {
             return Ok(source);
         }
         let _guard = self.lock()?;
         let game = self.session().join("game");
         package::prepare(&source, &game)?;
         Ok(game)
+    }
+
+    /// The RGSS generation of the configured game and the file names that follow
+    /// from it, detected from its script table.
+    pub fn runtime(&self) -> Result<RgssRuntime, Failure> {
+        let version = self.version()?;
+        Ok(RgssRuntime {
+            version: version.number(),
+            engine: version.label().to_string(),
+            library: version.engine_library().to_string(),
+            scripts: version.scripts().to_string(),
+            data_extension: version.data_extension().to_string(),
+            archive_extension: version.archive_extension().to_string(),
+        })
+    }
+
+    pub fn version(&self) -> Result<Version, Failure> {
+        let root = self.catalog_root()?;
+        Version::detect(&root).ok_or(Failure::Config(
+            "expected Data/Scripts.rxdata, Data/Scripts.rvdata or Data/Scripts.rvdata2",
+        ))
+    }
+
+    /// The RGSS generation, resolved without preparing the game folder, for the
+    /// page header and the status line. Falls back to what the data files say.
+    pub fn quick_version(&self) -> Option<Version> {
+        let source = fs::canonicalize(&self.0.game.source).ok()?;
+        Version::detect(&source).or_else(|| {
+            Version::detect(&self.session().join("game")).or_else(|| Version::detect_data(&source))
+        })
     }
 
     pub fn lock(&self) -> Result<File, Failure> {
@@ -278,7 +322,7 @@ impl Engine {
         let source = fs::canonicalize(&self.0.game.source)?;
         let runtime = Runtime::discover(&self.0.game.engine)?;
         let game = self.session().join("game");
-        package::prepare(&source, &game)?;
+        let version = package::prepare(&source, &game)?;
         for name in ["stdlib", "scripts"] {
             let destination = self.session().join(name);
             if !destination.exists() {
@@ -290,37 +334,38 @@ impl Engine {
                 fs::rename(tree, destination)?;
             }
         }
-        let lease = self.session().join("lease.rb");
-        fs::write(&lease, LEASE)?;
-        let bridge = self.session().join("bridge.rb");
-        fs::write(&bridge, HOOK)?;
-        let semantic = self.session().join("semantic.rb");
-        fs::write(&semantic, SEMANTIC)?;
-        let controls = self.session().join("scene_controls.rb");
-        fs::write(&controls, SCENE_CONTROLS)?;
-        let live = self.session().join("live.rb");
-        fs::write(&live, LIVE_HOOK)?;
-        let mut preload = vec![lease];
+        for (name, body) in [
+            ("lease.rb", LEASE),
+            ("compat.rb", COMPAT),
+            ("bridge.rb", HOOK),
+            ("semantic.rb", SEMANTIC),
+            ("scene_controls.rb", SCENE_CONTROLS),
+            ("live.rb", LIVE_HOOK),
+            ("bootstrap.rb", BOOTSTRAP),
+        ] {
+            fs::write(self.session().join(name), body)?;
+        }
+        // mkxp-z runs `postloadScript` for RGSS3 only, so the bridge is injected
+        // from the preload side on every version: `bootstrap.rb` loads it on the
+        // game's first `Input.update`, once the script table is in place.
+        let mut preload = vec![self.session().join("lease.rb")];
         preload.extend(
             ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
                 .map(|name| runtime.resources.join("scripts/preload").join(name)),
         );
+        preload.push(self.session().join("bootstrap.rb"));
         let rtp = fs::canonicalize(&self.0.game.rtp)?;
         let app = self.data_path_app()?;
         let preload = preload
             .iter()
             .map(|path| platform::runtime_path(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let postload = [bridge, semantic, controls, live]
-            .iter()
-            .map(|path| platform::runtime_path(path))
-            .collect::<Result<Vec<_>, _>>()?;
         write_json(
             &self.session().join("mkxp.json"),
             &json!({
-                "gameFolder": platform::runtime_path(&game)?, "rgssVersion": 3,
+                "gameFolder": platform::runtime_path(&game)?, "rgssVersion": version.number(),
                 "renderer": 2, "RTP": [platform::runtime_path(&rtp)?],
-                "preloadScript": preload, "postloadScript": postload,
+                "preloadScript": preload,
                 "dataPathOrg": "Lilyco", "dataPathApp": app
             }),
         )?;
@@ -342,19 +387,48 @@ impl Engine {
         runtime.install(self.session())
     }
 
+    /// Stable per-game folder name under the mkxp-z save root.
+    ///
+    /// mkxp-z stores save data in `<data dir>/<dataPathOrg>/<dataPathApp>`, so the name has to be
+    /// stable across launches of the same game and unique across different games on one machine.
+    /// It is derived from the game's own directory name instead of being tied to one title.
     fn data_path_app(&self) -> Result<String, Failure> {
-        if cfg!(target_os = "linux") {
-            return Ok("BlackSouls".into());
-        }
         let path = self.session().join("runtime-id.json");
         match read_json(&path) {
             Ok(id) => Ok(id),
             Err(Failure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                let id = format!("lgame-{}", Uuid::new_v4().simple());
+                let id = format!("{}-{}", self.game_slug(), Uuid::new_v4().simple());
                 write_json(&path, &id)?;
                 Ok(id)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Folder-safe form of the configured game source directory name.
+    fn game_slug(&self) -> String {
+        let raw = self
+            .0
+            .game
+            .source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("game");
+        let slug: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches('-').to_string();
+        if slug.is_empty() {
+            "game".into()
+        } else {
+            slug
         }
     }
 
@@ -365,7 +439,7 @@ impl Engine {
         fs::create_dir_all(&game_data)?;
         let mut child = Command::new(executable)
             .current_dir(self.session())
-            .env("LILYCO_BLACKSOULS_SESSION", self.session())
+            .env("LILYCO_GAME_SESSION", self.session())
             .env("XDG_DATA_HOME", game_data)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)

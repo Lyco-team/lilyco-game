@@ -1,17 +1,20 @@
 # Lilyco Game 运行时与导出
 
-用同一份 Lilyco CLI、MCP 和 Rapid HTTP 契约加载用户本机的 RPG Maker VX Ace 游戏。这个方案复用 mkxp-z 的 RGSS3、Ruby、渲染和音频，以及 Lilyco 已经接通的场景操作。mkxp-z 作为独立安装的进程启动，其二进制和游戏文件留在本机。[mkxp-z](https://github.com/mkxp-z/mkxp-z)
+用同一份 Lilyco CLI、MCP 和 Rapid HTTP 契约加载用户本机的 RPG Maker 游戏：RPG Maker XP（RGSS1）、VX（RGSS2）和 VX Ace（RGSS3）。这个方案复用 mkxp-z 的 RGSS 运行时、Ruby、渲染和音频，以及 Lilyco 已经接通的场景操作。mkxp-z 作为独立安装的进程启动，其二进制和游戏文件留在本机。[mkxp-z](https://github.com/mkxp-z/mkxp-z)
 
-调研也比较了 EasyRPG。它支持 RPG Maker 2000 和 2003。VX Ace 游戏使用 RGSS3，所以选用 mkxp-z 的桌面构建。Web、CLI 和 MCP 共用同一个游戏进程，手机浏览器可以充当客户端。浏览器内直接执行 VX Ace 仍是另一项运行时工作。[EasyRPG Player](https://github.com/EasyRPG/Player) · [mkxp-z 构建](https://github.com/mkxp-z/mkxp-z/actions)
+调研也比较了 EasyRPG。它支持 RPG Maker 2000 和 2003，那两个版本不使用 RGSS，所以选用覆盖 RGSS1/2/3 的 mkxp-z 桌面构建。Web、CLI 和 MCP 共用同一个游戏进程，手机浏览器可以充当客户端。浏览器内直接执行 RGSS 仍是另一项运行时工作。[EasyRPG Player](https://github.com/EasyRPG/Player) · [mkxp-z 构建](https://github.com/mkxp-z/mkxp-z/actions)
 
 ## 本机安装
 
-- `game.source` 指向有 `Game.ini` 的本机游戏目录。支持已解包的游戏以及含一份 `.rgss3a` 的安装。归档解到私有会话目录，散装文件优先。
+- `game.source` 指向有 `Game.ini` 的本机游戏目录。支持已解包的游戏以及含一份归档（`Game.rgssad`、`Game.rgss2a` 或 `Game.rgss3a`）的安装。归档解到私有会话目录，散装文件优先。
+- 版本由脚本表自动识别：`Data/Scripts.rxdata` 是 RGSS1，`Scripts.rvdata` 是 RGSS2，`Scripts.rvdata2` 是 RGSS3。`game-runtime` 与 `GET /api/game/runtime` 返回识别结果和对应的数据、归档扩展名。
 - `game.engine` 指向适用于当前系统的 mkxp-z 独立发行目录，或其中的可执行文件。保留 `stdlib/`、`scripts/preload/` 及随附动态库。在 macOS 上使用 standalone 构建。
 - `game.rtp` 指向本机 RTP。Windows 下的 TOML 路径可以写作 `'C:\Games\RPGVXAce'`。
 - Linux 与 macOS 的会话目录用 `0700`。Windows 建议将它放在当前用户的 `LOCALAPPDATA` 下。
 
-运行时把可执行文件放到会话目录，使 mkxp-z 能在其默认工作目录找到本次 `mkxp.json`。桥接通过会话锁确认运行进程，用同一套 JSON 协议执行动作。已有 Linux 会话升级后可以继续读取，重新启动后加载新桥接。
+运行时把可执行文件放到会话目录，使 mkxp-z 能在其默认工作目录找到本次 `mkxp.json`。`mkxp.json` 的 `rgssVersion` 取自识别到的版本，`1`、`2`、`3` 分别对应 XP、VX、VX Ace。
+
+mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接不依赖它：`engine/bootstrap.rb` 从 `preloadScript` 载入，在游戏第一次调用 `Input.update`（脚本表已加载完）时再载入 `compat.rb`、`bridge.rb`、`semantic.rb`、`scene_controls.rb` 和 `live.rb`。依赖游戏自定义类的钩子逐帧重试，缺少哪个类只让对应钩子待定。桥接通过会话锁确认运行进程，用同一套 JSON 协议执行动作。已有会话升级后可以继续读取，重新启动后加载新桥接。
 
 ## 导出游戏数据和接口
 

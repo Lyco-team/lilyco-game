@@ -85,6 +85,18 @@ pub struct Snapshot {
     pub ui: SceneUi,
 }
 
+/// Which RGSS generation the managed game is written for, plus the file names
+/// that follow from it, so a client can tell an XP game from a VX Ace one.
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+pub struct RgssRuntime {
+    pub version: u8,
+    pub engine: String,
+    pub library: String,
+    pub scripts: String,
+    pub data_extension: String,
+    pub archive_extension: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 pub struct Report {
     pub start: Snapshot,

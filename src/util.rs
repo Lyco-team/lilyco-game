@@ -73,7 +73,7 @@ pub fn find_exe(game_dir: &Path) -> Result<PathBuf> {
     )))
 }
 
-/// 扫描白名单根下的游戏（含 Game.exe 或 Game.rgss3a 的目录）。
+/// 扫描白名单根下的游戏（含 Game.exe 或任一 RGSS 归档的目录）。
 pub fn list_games() -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     for root in allowed_roots() {
@@ -86,7 +86,15 @@ pub fn list_games() -> Vec<serde_json::Value> {
                 continue;
             }
             let exe = p.join("Game.exe").is_file();
-            let archive = p.join("Game.rgss3a").is_file();
+            let archive = std::fs::read_dir(&p).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(crate::rgss::Version::is_archive_extension)
+                })
+            });
             if !exe && !archive {
                 continue;
             }

@@ -11,10 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::rgss::Version;
+
 use super::{
     data::Catalog,
     engine::{Engine, Failure},
-    package::{self, MEDIA_DIRS, SCRIPTS},
+    package::{self, MEDIA_DIRS},
     semantic::{self, CatalogQuery, Method, MethodCatalog, Observation, SceneInventory},
 };
 
@@ -87,8 +89,14 @@ pub fn create(
 
     package::copy_tree(&root.join("Data"), &path.join("Data"))?;
     package::copy_tree(&root.join("Game.ini"), &path.join("Game.ini"))?;
+    let version = Version::detect(root).ok_or(Failure::Config(
+        "expected Data/Scripts.rxdata, Data/Scripts.rvdata or Data/Scripts.rvdata2",
+    ))?;
     let source_scripts = if options.include_scripts {
-        scripts(&root.join(SCRIPTS), path)?
+        let table = version.scripts_path(root).ok_or(Failure::Config(
+            "expected Data/Scripts.rxdata, Data/Scripts.rvdata or Data/Scripts.rvdata2",
+        ))?;
+        scripts(&table, path)?
     } else {
         Vec::new()
     };
@@ -120,7 +128,8 @@ pub fn create(
     write(
         &path.join("manifest.json"),
         &serde_json::json!({
-            "format_version": 1, "rgss_version": 3,
+            "format_version": 1, "rgss_version": version.number(),
+            "rgss_engine": version.label(),
             "database_files": report.database_files, "script_count": report.script_count,
             "assets_included": options.include_assets, "runtime_included": report.runtime_included
         }),

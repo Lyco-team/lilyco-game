@@ -2,9 +2,10 @@ session = "/absolute/path/to/private/lgame-session"
 rapid = "/absolute/path/to/lilyco-game/Rapid.toml"
 
 [game]
-source = "/absolute/path/to/your/BLACK SOULS"
+source = "/absolute/path/to/your/game"
 engine = "/absolute/path/to/mkxp-z"
 rtp = "/absolute/path/to/RPGVXAce"
+# RGSS1 用 RPG Maker XP 的 RTP，RGSS2 用 VX 的 RTP。
 
 [limits]
 start_timeout_ms = 24000

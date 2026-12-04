@@ -3,9 +3,9 @@
 //! **「一域一二进制 × 四端」**：同一 `Registry` 渲染 CLI / TUI / Web / MCP。
 //!
 //! ```bash
-//! lgame game-list --root ~/Games/blacksouls --json
+//! lgame game-list --root ~/Games/my-game --json
 //! lgame unpack --archive Game.rgss3a --out ./extracted          # T0 只读解包
-//! lgame launch --game ~/Games/blacksouls --json                  # T1 需确认（Wine）
+//! lgame launch --game ~/Games/my-game --json                  # T1 需确认（Wine）
 //! lgame stop --pid 1234 --json                                   # T1 需确认
 //! lgame status --pid 1234 --json
 //! lgame --schema / --gui / --tui / --mcp
@@ -24,6 +24,7 @@ mod launch;
     any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 mod native;
+mod rgss;
 mod rgss3a;
 mod status;
 mod stop;

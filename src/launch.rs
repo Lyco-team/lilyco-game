@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 )]
 pub struct Launch {
     /// 游戏目录名（白名单根下）
-    #[arg(about = "Game directory name under a whitelisted root (e.g. blacksouls)")]
+    #[arg(about = "Game directory name under a whitelisted root (e.g. my-game)")]
     game: String,
 
     /// Wine 前缀（默认 ~/.wine-rpgm）

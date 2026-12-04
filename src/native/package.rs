@@ -5,15 +5,15 @@ use std::{
 };
 
 use super::engine::Failure;
+use crate::rgss::Version;
 use crate::rgss3a::Archive;
 
 pub const MEDIA_DIRS: [&str; 3] = ["Graphics", "Audio", "Movies"];
-pub const SCRIPTS: &str = "Data/Scripts.rvdata2";
 
-pub fn prepare(source: &Path, target: &Path) -> Result<(), Failure> {
+pub fn prepare(source: &Path, target: &Path) -> Result<Version, Failure> {
     if fs::symlink_metadata(target).is_ok() {
-        return if target.is_dir() && !target.is_symlink() && target.join(SCRIPTS).is_file() {
-            Ok(())
+        return if target.is_dir() && !target.is_symlink() {
+            Version::detect(target).ok_or(Failure::Config("invalid prepared game directory"))
         } else {
             Err(Failure::Config("invalid prepared game directory"))
         };
@@ -34,13 +34,23 @@ pub fn prepare(source: &Path, target: &Path) -> Result<(), Failure> {
     if let Some(archive) = archive(source)? {
         unpack(&archive, stage.path())?;
     }
-    if !stage.path().join(SCRIPTS).is_file() {
-        return Err(Failure::Config(
-            "expected RGSS3 scripts in Data/Scripts.rvdata2",
-        ));
-    }
+    let version = Version::detect(stage.path())
+        .ok_or_else(|| Failure::Config(missing_scripts(stage.path())))?;
     fs::rename(stage.path(), target)?;
-    Ok(())
+    Ok(version)
+}
+
+/// Names the script table the game is missing, and the database files that are
+/// present instead, which is what a half-unpacked or wrong-version install looks
+/// like.
+fn missing_scripts(root: &Path) -> &'static str {
+    match Version::detect_data(root) {
+        Some(_) => {
+            "the game has RGSS data files but no Data/Scripts.rxdata, \
+                    Data/Scripts.rvdata or Data/Scripts.rvdata2"
+        }
+        None => "expected Data/Scripts.rxdata, Data/Scripts.rvdata or Data/Scripts.rvdata2",
+    }
 }
 
 pub fn archive(source: &Path) -> Result<Option<std::path::PathBuf>, Failure> {
@@ -51,15 +61,14 @@ pub fn archive(source: &Path) -> Result<Option<std::path::PathBuf>, Failure> {
             && entry
                 .path()
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rgss3a"))
+                .and_then(|ext| ext.to_str())
+                .is_some_and(Version::is_archive_extension)
         {
             archives.push(entry.path());
         }
     }
     if archives.len() > 1 {
-        return Err(Failure::Config(
-            "multiple .rgss3a archives in the game folder",
-        ));
+        return Err(Failure::Config("multiple RGSS archives in the game folder"));
     }
     Ok(archives.pop())
 }
@@ -127,10 +136,17 @@ mod tests {
         fs::write(source.join("Game.ini"), b"[Game]\nTitle=Test").unwrap();
         fs::write(source.join("Graphics/icon.png"), b"local fixture").unwrap();
         let database = vec![7; 33_015];
-        crate::rgss3a::write_test_archive(&source.join("fixture.rgss3a"), SCRIPTS, &database);
+        crate::rgss3a::write_test_archive(
+            &source.join("fixture.rgss3a"),
+            Version::VxAce.scripts(),
+            &database,
+        );
         let target = area.path().join("game");
-        prepare(&source, &target).unwrap();
-        assert_eq!(fs::read(target.join(SCRIPTS)).unwrap(), database);
+        assert_eq!(prepare(&source, &target).unwrap(), Version::VxAce);
+        assert_eq!(
+            fs::read(target.join(Version::VxAce.scripts())).unwrap(),
+            database
+        );
         assert_eq!(
             fs::read(target.join("Graphics/icon.png")).unwrap(),
             b"local fixture"

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::engine::Failure;
+use crate::rgss::Version;
 
 const BROWSE_LIMIT: usize = 100;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -59,7 +60,9 @@ impl Catalog {
     pub fn data(&self) -> Result<Vec<Item>, Failure> {
         let mut found = Vec::new();
         self.walk(&self.root.join("Data"), &mut found, |path| {
-            path.extension().is_some_and(|ext| ext == "rvdata2")
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(Version::is_data_extension)
         })?;
         found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
@@ -84,7 +87,10 @@ impl Catalog {
     pub fn records(&self, request: Records) -> Result<Slice<Value>, Failure> {
         let file = self.resolve(&request.file)?;
         if !file.starts_with(self.root.join("Data"))
-            || !file.extension().is_some_and(|ext| ext == "rvdata2")
+            || !file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(Version::is_data_extension)
             || fs::metadata(&file)?.len() > MAX_FILE
         {
             return Err(Failure::Config(
@@ -96,7 +102,14 @@ impl Catalog {
             .map_err(|_| Failure::Config("could not parse this Ruby Marshal data file"))?;
         let offset = request.offset.unwrap_or(0);
         // Script bodies are compressed byte strings. The records show their metadata.
-        let scripts = request.file == "Data/Scripts.rvdata2";
+        let scripts = Path::new(&request.file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("Scripts.rxdata")
+                    || name.eq_ignore_ascii_case("Scripts.rvdata")
+                    || name.eq_ignore_ascii_case("Scripts.rvdata2")
+            });
         match value {
             Ruby::Array(values) => {
                 let total = values.len();

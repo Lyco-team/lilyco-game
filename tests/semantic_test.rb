@@ -1,4 +1,4 @@
-module LilycoBlackSouls
+module LilycoGame
   DIRECTIONS = { 'down' => 2, 'left' => 4, 'right' => 6, 'up' => 8 }.freeze
   def self.snapshot
     {}
@@ -116,10 +116,11 @@ class ArrayScene < Scene_Base
   end
 end
 
+require_relative '../engine/compat'
 require_relative '../engine/semantic'
 require_relative '../engine/scene_controls'
 
-semantic = LilycoBlackSouls::Semantic
+semantic = LilycoGame::Semantic
 def check(value)
   raise "semantic regression at #{caller.first}" unless value
 end
@@ -180,7 +181,7 @@ $game_map.interpreter.define_singleton_method(:qte_event) { qte }
 response = semantic.qte_controls
 check(response.size == 1 && response.first.first.fetch('code') == 'qte_up')
 response.first.last.call
-check(semantic.with_qte_response(qte) { LilycoBlackSouls.pulse } == :UP)
-check(semantic.with_qte_response(qte) { LilycoBlackSouls.pulse }.nil?)
+check(semantic.with_qte_response(qte) { LilycoGame.pulse } == :UP)
+check(semantic.with_qte_response(qte) { LilycoGame.pulse }.nil?)
 
 puts 'Semantic scene controls, battle selection, save protection, option pagination and ordered timing passed.'

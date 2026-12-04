@@ -24,6 +24,8 @@ pub fn attach(
     mut router: Router,
     catalog: Catalog,
     token: String,
+    title: &str,
+    subtitle: &str,
     directory: &Path,
     feed: Option<Arc<live::Live>>,
 ) -> Router {
@@ -36,7 +38,11 @@ pub fn attach(
         );
     }
     let token: Arc<str> = token.into();
-    let page = HTML.replace("__CAPABILITY__", &token);
+    let title = escape(title);
+    let page = HTML
+        .replace("__CAPABILITY__", &token)
+        .replace("__GAME_NAME__", &title)
+        .replace("__GAME_RUNTIME__", subtitle);
     let media = Router::new()
         .route("/media/{*path}", get(asset))
         .with_state(catalog);
@@ -72,6 +78,13 @@ pub fn attach(
             get(|| async { ([(header::CONTENT_TYPE, "text/css")], STYLE) }),
         )
         .layer(middleware::from_fn_with_state(token, local_only))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 async fn local_only(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {

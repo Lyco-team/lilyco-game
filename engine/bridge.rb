@@ -1,8 +1,8 @@
 # Runs in the actual mkxp-z RGSS3 process before rgss_main.
 LilycoJson = HTTPLite::JSON
 
-module LilycoBlackSouls
-  ROOT = ENV.fetch('LILYCO_BLACKSOULS_SESSION')
+module LilycoGame
+  ROOT = ENV.fetch('LILYCO_GAME_SESSION')
   DIRECTIONS = { 'down' => 2, 'left' => 4, 'right' => 6, 'up' => 8 }.freeze
   BUTTONS = {
     'down' => :DOWN, 'left' => :LEFT, 'right' => :RIGHT, 'up' => :UP,
@@ -57,7 +57,7 @@ module LilycoBlackSouls
     end
     if request['key'] == 'quit'
       publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot })
-      SceneManager.exit
+      LilycoCompat.exit
       return
     end
     if request['key'] == 'capture'
@@ -119,8 +119,8 @@ module LilycoBlackSouls
   end
 
   def self.submit_name(text)
-    scene = SceneManager.scene
-    return 'The game is not accepting a name' unless scene.is_a?(Scene_Name)
+    scene = LilycoCompat.scene
+    return 'The game is not accepting a name' unless LilycoCompat.kind?(scene, :Scene_Name)
 
     edit = scene.instance_variable_get(:@edit_window)
     return 'The name editor is still opening' unless edit && !edit.disposed?
@@ -149,7 +149,7 @@ module LilycoBlackSouls
     return DIRECTIONS[@active.fetch('key')] if @active
     return unless @held_move
     scene, direction, expires = @held_move
-    if !scene.equal?(SceneManager.scene) || !Semantic.map_input_ready?(scene) ||
+    if !scene.equal?(LilycoCompat.scene) || !Semantic.map_input_ready?(scene) ||
         Process.clock_gettime(Process::CLOCK_MONOTONIC) >= expires
       @held_move = nil
       return
@@ -189,13 +189,13 @@ module LilycoBlackSouls
   end
 
   def self.snapshot
-    scene = SceneManager.scene
+    scene = LilycoCompat.scene
     name = scene ? scene.class.name : 'starting'
     limit = scene.instance_variable_get(:@max_char) if name == 'Scene_Name'
     {
-      'pid' => Process.pid, 'semantic_version' => 4, 'scene' => name, 'player' => (position if scene.is_a?(Scene_Map)),
-      'ui' => { 'busy' => !!($game_message && $game_message.busy?),
-                'choice' => !!($game_message && $game_message.choice?),
+      'pid' => Process.pid, 'semantic_version' => 4, 'scene' => name, 'player' => (position if LilycoCompat.kind?(scene, :Scene_Map)),
+      'ui' => { 'busy' => LilycoCompat.message_busy?,
+                'choice' => LilycoCompat.message_choice?,
                 'name_limit' => limit,
                 'time_ms' => (Time.now.to_f * 1_000).to_i }
     }
@@ -238,38 +238,34 @@ module LilycoBlackSouls
   end
 end
 
+# Routes the game's input queries through the queued step, if any.
+# `update` itself is wrapped by bootstrap.rb, which also drives LilycoGame.tick.
 module Input
   class << self
-    alias_method :lilyco_original_update, :update
-    alias_method :lilyco_original_press?, :press?
-    alias_method :lilyco_original_trigger?, :trigger?
-    alias_method :lilyco_original_repeat?, :repeat?
-    alias_method :lilyco_original_dir4, :dir4
-    alias_method :lilyco_original_dir8, :dir8
-
-    def update
-      lilyco_original_update
-      LilycoBlackSouls.tick
-    end
+    alias_method :lilyco_original_press?, :press? unless method_defined?(:lilyco_original_press?)
+    alias_method :lilyco_original_trigger?, :trigger? unless method_defined?(:lilyco_original_trigger?)
+    alias_method :lilyco_original_repeat?, :repeat? unless method_defined?(:lilyco_original_repeat?)
+    alias_method :lilyco_original_dir4, :dir4 unless method_defined?(:lilyco_original_dir4)
+    alias_method :lilyco_original_dir8, :dir8 unless method_defined?(:lilyco_original_dir8)
 
     def press?(key)
-      LilycoBlackSouls.input?(key, :press) { lilyco_original_press?(key) }
+      LilycoGame.input?(key, :press) { lilyco_original_press?(key) }
     end
 
     def trigger?(key)
-      LilycoBlackSouls.input?(key, :trigger) { lilyco_original_trigger?(key) }
+      LilycoGame.input?(key, :trigger) { lilyco_original_trigger?(key) }
     end
 
     def repeat?(key)
-      LilycoBlackSouls.input?(key, :repeat) { lilyco_original_repeat?(key) }
+      LilycoGame.input?(key, :repeat) { lilyco_original_repeat?(key) }
     end
 
     def dir4
-      LilycoBlackSouls.direction || lilyco_original_dir4
+      LilycoGame.direction || lilyco_original_dir4
     end
 
     def dir8
-      LilycoBlackSouls.direction || lilyco_original_dir8
+      LilycoGame.direction || lilyco_original_dir8
     end
   end
 end

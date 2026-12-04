@@ -1,4 +1,4 @@
-module LilycoBlackSouls
+module LilycoGame
   module Semantic
     WINDOW_HANDLERS = {
       pageup: ['previous_actor', 'Previous actor or page'],
@@ -27,10 +27,10 @@ module LilycoBlackSouls
     end
 
     def scene_inventory
-      current = SceneManager.scene
+      current = LilycoCompat.scene
       scenes = ObjectSpace.each_object(Class).filter_map do |klass|
         name = MODULE_NAME.bind_call(klass)
-        next unless name && klass < Scene_Base && !name.start_with?('Lilyco')
+        next unless name && klass < LilycoCompat.scene_base && !name.start_with?('Lilyco')
         { 'name' => name, 'family' => scene_group(name), 'active' => current&.class == klass }
       end
       { 'scenes' => scenes.sort_by { |entry| entry['name'] } }
@@ -90,7 +90,7 @@ module LilycoBlackSouls
         add_native_control(out, scene, target, 'return_to_title', 'Return to title', :goto_title)
       when 'development'
         if scene.class.name == 'Scene_MaterialCheck' && scene.instance_variable_get(:@check_start)
-          out << command(target, 'return_to_title', 'Return to title') { SceneManager.goto(Scene_Title); nil }
+          out << command(target, 'return_to_title', 'Return to title') { LilycoCompat.goto(Scene_Title); nil }
         end
       when 'shop'
         out.concat(shop_controls(scene, target))
@@ -138,7 +138,7 @@ module LilycoBlackSouls
       pending = @qte_pending
       @qte_pending = nil
       return yield unless pending && pending.first.equal?(event)
-      LilycoBlackSouls.with_pulse(pending.last) { yield }
+      LilycoGame.with_pulse(pending.last) { yield }
     end
 
     def battle_controls(scene, target)
@@ -179,7 +179,7 @@ module LilycoBlackSouls
       @timed_hit = nil unless indicator.equal?(@timed_hit) && scene.instance_variable_get(:@btnactive)
       return yield unless @timed_hit && indicator.hit?
       @timed_hit = nil
-      LilycoBlackSouls.with_pulse(scene.hskill.btn) { yield }
+      LilycoGame.with_pulse(scene.hskill.btn) { yield }
     end
 
     def invoke(scene, id)
@@ -189,7 +189,7 @@ module LilycoBlackSouls
     end
 
     def pulse_widget(window, button)
-      LilycoBlackSouls.with_pulse(button) { window.update }
+      LilycoGame.with_pulse(button) { window.update }
       nil
     end
 
@@ -198,7 +198,7 @@ module LilycoBlackSouls
     end
 
     def numeric_prompt?(window)
-      defined?(Window_NumberInput) && window.is_a?(Window_NumberInput)
+      LilycoCompat.kind?(window, :Window_NumberInput)
     end
 
     def number_limit(window, field)
@@ -279,33 +279,43 @@ module LilycoBlackSouls
   end
 end
 
-if defined?(Game_Interpreter) && Game_Interpreter.method_defined?(:update_qte_logic)
-  module LilycoMapTiming
-    def update_qte_logic
-      LilycoBlackSouls::Semantic.with_qte_response(@qte_event) { super }
-    end
+module LilycoMapTiming
+  def update_qte_logic
+    LilycoGame::Semantic.with_qte_response(@qte_event) { super }
   end
-  Game_Interpreter.prepend(LilycoMapTiming)
 end
 
-if Scene_Battle.method_defined?(:btn_pressed)
-  module LilycoBattleTiming
-    def btn_pressed
-      LilycoBlackSouls::Semantic.with_timed_attack(self) { super }
-    end
+module LilycoBattleTiming
+  def btn_pressed
+    LilycoGame::Semantic.with_timed_attack(self) { super }
   end
-  Scene_Battle.prepend(LilycoBattleTiming)
 end
 
-if defined?(Window_NumberInput) && Window_NumberInput.respond_to?(:set_range)
-  module LilycoNumberPrompt
-    def start
-      # The optional range patch expects its class variables to have been initialized.
-      unless Window_NumberInput.class_variable_defined?(:@@min) && Window_NumberInput.class_variable_defined?(:@@max)
-        Window_NumberInput.set_range(0, 10 ** $game_message.num_input_digits_max - 1)
-      end
-      super
+module LilycoNumberPrompt
+  def start
+    # The optional range patch expects its class variables to have been initialized.
+    unless Window_NumberInput.class_variable_defined?(:@@min) && Window_NumberInput.class_variable_defined?(:@@max)
+      Window_NumberInput.set_range(0, 10 ** LilycoCompat.input_digits - 1)
     end
+    super
   end
-  Window_NumberInput.prepend(LilycoNumberPrompt)
+end
+
+# Each patch only applies to games that actually ship the class and method.
+LilycoCompat.hook('map timing') do
+  raise NameError, 'Game_Interpreter#update_qte_logic' unless
+    defined?(Game_Interpreter) && Game_Interpreter.method_defined?(:update_qte_logic)
+  Game_Interpreter.prepend(LilycoMapTiming) unless Game_Interpreter.include?(LilycoMapTiming)
+end
+
+LilycoCompat.hook('battle timing') do
+  raise NameError, 'Scene_Battle#btn_pressed' unless
+    defined?(Scene_Battle) && Scene_Battle.method_defined?(:btn_pressed)
+  Scene_Battle.prepend(LilycoBattleTiming) unless Scene_Battle.include?(LilycoBattleTiming)
+end
+
+LilycoCompat.hook('number prompt') do
+  raise NameError, 'Window_NumberInput.set_range' unless
+    defined?(Window_NumberInput) && Window_NumberInput.respond_to?(:set_range)
+  Window_NumberInput.prepend(LilycoNumberPrompt) unless Window_NumberInput.include?(LilycoNumberPrompt)
 end

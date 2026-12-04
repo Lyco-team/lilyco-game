@@ -1,12 +1,20 @@
 # Lilyco Game
 
-用 Lilyco 的 CLI、MCP 和浏览器操作本机 RPG Maker 游戏。BLACK SOULS 通过本机 mkxp-z 启动，运行玩家本机的原游戏脚本、地图和素材。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。
+用 Lilyco 的 CLI、MCP 和浏览器操作本机 RPG Maker 游戏。工作台通过本机 mkxp-z 启动游戏，运行玩家本机的原游戏脚本、地图和素材，支持 RPG Maker XP（RGSS1）、VX（RGSS2）和 VX Ace（RGSS3）。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。
 
 ## 本机运行
 
-准备自己的 BLACK SOULS 游戏目录、RPG Maker VX Ace RTP，以及对应系统的 [mkxp-z 独立构建](https://github.com/mkxp-z/mkxp-z/actions)。引擎目录包含可执行文件、`stdlib/` 和 `scripts/preload/`。如果安装目录含一份 `.rgss3a`，工作台会在私有会话中解包。也可以单独使用 `lgame unpack` 导出归档条目。参见[跨平台运行和导出](docs/runtime.md)。
+准备自己的游戏目录、对应版本的 RTP（`RGSS3` 或 `RPGVXAce` 目录），以及对应系统的 [mkxp-z 独立构建](https://github.com/mkxp-z/mkxp-z/actions)。引擎目录包含可执行文件、`stdlib/` 和 `scripts/preload/`。安装目录可以是已解包的，也可以只含一份归档；工作台在私有会话中解包后运行。也可以单独使用 `lgame unpack` 导出归档条目。参见[跨平台运行和导出](docs/runtime.md)。
 
-复制 [应用配置](config/blacksouls.example.toml) 和 [Rapid 配置](config/Rapid.toml)，填写真实绝对路径。默认从 `~/.config/lilyco-game/blacksouls.toml` 读取，也可以用 `LGAME_CONFIG` 指向其他文件。会话目录的父目录应已存在，游戏素材会复制到应用私有的会话目录。
+| 版本 | 脚本表 | 数据文件 | 归档 |
+| --- | --- | --- | --- |
+| RGSS1 · RPG Maker XP | `Data/Scripts.rxdata` | `.rxdata` | `Game.rgssad` |
+| RGSS2 · RPG Maker VX | `Data/Scripts.rvdata` | `.rvdata` | `Game.rgss2a` |
+| RGSS3 · RPG Maker VX Ace | `Data/Scripts.rvdata2` | `.rvdata2` | `Game.rgss3a` |
+
+版本由脚本表自动识别，也可以从 `lgame --native game-runtime` 或 `GET /api/game/runtime` 读取。
+
+复制 [应用配置](config/game.example.toml) 和 [Rapid 配置](config/Rapid.toml)，填写真实绝对路径。默认从 `~/.config/lilyco-game/game.toml` 读取（旧版 `blacksouls.toml` 仍作为回退），也可以用 `LGAME_CONFIG` 指向其他文件。会话目录的父目录应已存在，游戏素材会复制到应用私有的会话目录。
 
 ```sh
 cargo install --path . --locked --features native
@@ -30,6 +38,7 @@ lgame --native --dashboard
 | `game-flags` | GET `/api/game/flags?kind=variable` | 查看有编辑器名称的开关及变量 |
 | `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
 | `game-engine-api` | GET `/api/game/engine-api?search=Scene_Battle` | 搜索已加载的类和方法、参数、可见性及脚本位置 |
+| `game-runtime` | GET `/api/game/runtime` | 本机游戏的 RGSS 版本与脚本、数据、归档文件名 |
 
 动作示例
 
@@ -59,11 +68,14 @@ lgame --native native-stop --input null
 - Rust 通过私有目录中的原子消息文件向 mkxp-z 发送语义命令。Ruby 扩展调用原游戏的地图移动、事件、对话和窗口处理，并在 mkxp-z 内索引已加载的脚本方法。
 - 数据读取使用 [alox-48](https://github.com/Speak2Erase/alox-48) 解析 Ruby Marshal。资产预览读取选定游戏目录中的媒体文件。
 - 桌面适配覆盖 Linux、Windows 和 macOS，游戏和 mkxp-z 引擎分开安装。CI 在这三个系统上运行 Rust 回归测试。
+- RGSS1/2/3 的差异集中在 `src/rgss.rs`（脚本表、数据扩展名、归档扩展名）和 `engine/compat.rb`（场景切换与消息窗口）。mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接统一从 `engine/bootstrap.rb` 在首个 `Input.update` 时注入，三个版本走同一条路径；游戏未定义的类只让对应的可选钩子保持待定，不影响其余操作。
 
 ```sh
 cargo fmt --all -- --check
 cargo test --locked --features native
+ruby -c engine/bootstrap.rb
 ruby -c engine/bridge.rb
+ruby -c engine/compat.rb
 ruby tests/semantic_test.rb
 node --check web/app.js
 ```

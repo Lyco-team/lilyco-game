@@ -1,113 +1,376 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="game-capability" content="__CAPABILITY__">
-  <title>Lilyco Game · BLACK SOULS</title>
+  <meta name="theme-color" content="#121011">
+  <title>Lilyco Game · __GAME_NAME__</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/play.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="top">
-    <div class="wordmark"><span class="mark" aria-hidden="true">L</span><span>Lilyco Game</span></div>
-    <a href="/docs">API 文档 <span aria-hidden="true">↗</span></a>
-  </header>
-  <main>
-    <section class="heading">
-      <div>
-        <p class="engine">本机游戏工作台</p>
-        <h1>BLACK SOULS</h1>
+  <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-console" viewBox="0 0 24 24"><path d="M6 9h4M8 7v4M15 10h.01M18 8h.01M7 4h10a5 5 0 0 1 5 5v4a5 5 0 0 1-5 5c-1.6 0-2.4-1-3.4-2h-3.2c-1 1-1.8 2-3.4 2a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5Z"/></symbol>
+    <symbol id="i-auto" viewBox="0 0 24 24"><path d="M5 3l14 9-14 9V3Z"/></symbol>
+    <symbol id="i-world" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Zm0 0v14m6-12v14"/></symbol>
+    <symbol id="i-data" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+    <symbol id="i-assets" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol>
+    <symbol id="i-engine" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/></symbol>
+    <symbol id="i-api" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2M21 4v5h-5M3 20v-5h5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8V4Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4V8Z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h8"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></symbol>
+    <symbol id="i-event" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6c0 4.5 6 12 6 12s6-7.5 6-12a6 6 0 0 0-6-6Z"/><circle cx="12" cy="9" r="2"/></symbol>
+    <symbol id="i-scene" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  </svg>
+
+  <div class="app">
+    <nav class="nav" aria-label="主导航">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">L</span>
+        <span class="brand-text"><strong>Lilyco Game</strong><small>__GAME_NAME__</small><small class="brand-runtime" id="game-runtime" title="RGSS 版本"></small></span>
       </div>
-      <div class="connection" id="connection">正在检查引擎</div>
-    </section>
-    <nav class="tabs" aria-label="工作区">
-      <button data-tab="tasks" aria-selected="true">任务</button>
-      <button data-tab="data" aria-selected="false">游戏数据</button>
-      <button data-tab="assets" aria-selected="false">素材</button>
+      <div class="nav-items" role="tablist">
+        <button class="nav-item" data-view="console" role="tab" aria-selected="true"><svg><use href="#i-console"/></svg><span>控制台</span></button>
+        <button class="nav-item" data-view="autoplay" role="tab" aria-selected="false"><svg><use href="#i-auto"/></svg><span>自动探索</span></button>
+        <button class="nav-item" data-view="world" role="tab" aria-selected="false"><svg><use href="#i-world"/></svg><span>世界</span></button>
+        <button class="nav-item" data-view="data" role="tab" aria-selected="false"><svg><use href="#i-data"/></svg><span>数据库</span></button>
+        <button class="nav-item" data-view="assets" role="tab" aria-selected="false"><svg><use href="#i-assets"/></svg><span>素材</span></button>
+        <button class="nav-item" data-view="engine" role="tab" aria-selected="false"><svg><use href="#i-engine"/></svg><span>引擎</span></button>
+        <button class="nav-item" data-view="api" role="tab" aria-selected="false"><svg><use href="#i-api"/></svg><span>API</span></button>
+      </div>
+      <div class="nav-foot">
+        <div class="health">
+          <span class="pill" id="health-api" data-state="unknown"><i></i>服务</span>
+          <span class="pill" id="health-db" data-state="unknown"><i></i>数据库</span>
+        </div>
+        <a class="docs-link" href="/docs" target="_blank" rel="noopener">API 文档 <svg><use href="#i-ext"/></svg></a>
+      </div>
     </nav>
-    <p class="notice" id="notice" role="status" hidden></p>
-    <section class="workspace" data-panel="tasks">
-      <article class="card">
-        <div class="card-title"><h2>原生游戏</h2><button id="refresh">刷新</button></div>
-        <dl class="facts">
-          <div><dt>场景</dt><dd id="scene">—</dd></div>
-          <div><dt>地图</dt><dd id="map">—</dd></div>
-          <div><dt>坐标</dt><dd id="position">—</dd></div>
-        </dl>
-        <div class="actions">
-          <button class="primary" data-operation="launch">启动游戏</button>
-          <button data-operation="stop">关闭游戏</button>
-          <button data-operation="capture">抓取画面</button>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="titles">
+          <p class="eyebrow" id="view-eyebrow">本机游戏工作台</p>
+          <h1 id="view-title">控制台</h1>
         </div>
-        <form id="name-form" class="actions" hidden>
-          <label id="name-label">角色名 <input name="name" maxlength="32" required></label>
-          <button>确定名字</button>
-        </form>
-        <div class="actions">
-          <label><input type="checkbox" id="auto-capture" checked> 实时画面</label>
-          <button type="button" class="play-entry" id="expand-play" disabled>全屏游玩</button>
+        <div class="top-actions">
+          <span class="status-chip" id="connection" data-state="unknown"><i></i><span>正在检查引擎</span></span>
+          <label class="switch" title="推送游戏状态变化"><input type="checkbox" id="auto-refresh" checked><span>实时</span></label>
+          <button class="icon-btn" id="refresh" title="刷新状态" aria-label="刷新状态"><svg><use href="#i-refresh"/></svg></button>
+          <button class="icon-btn" id="theme" title="切换明暗主题" aria-label="切换明暗主题"><svg><use href="#i-theme"/></svg></button>
         </div>
-        <p class="play-device" id="play-device" role="status">方向键 · 确定 · 返回</p>
-        <div id="live-frame" class="preview" hidden></div>
-        <section aria-label="当前可执行的游戏操作">
-          <h3>游戏操作</h3>
-          <p class="hint" id="dialogue" hidden></p>
-          <div id="semantic-actions" class="semantic-actions">启动游戏后显示当前可用操作</div>
-        </section>
-        <details class="manual-controls">
-          <summary>手动按键</summary>
-          <div class="controls" aria-label="手动游戏输入">
-          <button class="up" data-key="up" aria-label="向上">↑</button>
-          <button class="left" data-key="left" aria-label="向左">←</button>
-          <button class="down" data-key="down" aria-label="向下">↓</button>
-          <button class="right" data-key="right" aria-label="向右">→</button>
-          <button data-key="confirm">确定</button>
-          <button data-key="cancel">返回</button>
+      </header>
+
+      <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+      <!-- 控制台 -->
+      <section class="view" data-panel="console">
+        <div class="grid console-grid">
+          <article class="card hero span-2">
+            <div class="card-head">
+              <div><h2>原生游戏</h2><p class="sub"><span id="game-runtime-inline">__GAME_RUNTIME__</span> · <code>/api/status</code> <code>/api/game/observe</code></p></div>
+              <div class="btn-row">
+                <button class="btn primary" data-operation="launch"><svg><use href="#i-play"/></svg>启动游戏</button>
+                <button class="btn danger" data-operation="stop"><svg><use href="#i-stop"/></svg>关闭</button>
+                <button class="btn" data-operation="capture"><svg><use href="#i-camera"/></svg>抓取画面</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="card frame-card">
+            <div class="card-head">
+              <div><h2>实时画面</h2><p class="sub"><code>MJPEG</code></p></div>
+              <div class="btn-row">
+                <label class="switch"><input type="checkbox" id="auto-capture" checked><span>实时画面</span></label>
+                <button type="button" class="btn play-entry" id="expand-play" disabled>全屏游玩</button>
+              </div>
+            </div>
+            <div class="frame" id="live-frame"><div class="empty">点击「抓取画面」查看游戏当前帧</div></div>
+            <p class="meta" id="frame-meta"></p>
+          </article>
+
+          <article class="card pad-card">
+            <div class="card-head">
+              <div><h2>手柄</h2><p class="play-device" id="play-device" role="status">方向键 · 确定 · 返回</p></div>
+            </div>
+            <div class="pad-wrap">
+              <div class="dpad" aria-label="方向键">
+                <button class="key up" data-key="up" aria-label="向上">▲</button>
+                <button class="key left" data-key="left" aria-label="向左">◀</button>
+                <span class="key-core" aria-hidden="true"></span>
+                <button class="key right" data-key="right" aria-label="向右">▶</button>
+                <button class="key down" data-key="down" aria-label="向下">▼</button>
+              </div>
+              <div class="ab">
+                <button class="key round confirm" data-key="confirm">确定</button>
+                <button class="key round cancel" data-key="cancel">返回</button>
+              </div>
+            </div>
+            <label class="field inline">按住帧数 <input type="number" id="step-frames" min="1" max="120" placeholder="默认 1"></label>
+            <label class="switch"><input type="checkbox" id="kbd-enabled" checked><span>键盘控制</span></label>
+          </article>
+
+          <article class="card span-2" aria-label="游戏状态">
+            <dl class="stats">
+              <div class="stat"><dt>场景</dt><dd id="scene">—</dd></div>
+              <div class="stat"><dt>地图</dt><dd id="map">—</dd></div>
+              <div class="stat"><dt>坐标</dt><dd id="position">—</dd></div>
+              <div class="stat"><dt>朝向</dt><dd id="facing">—</dd></div>
+              <div class="stat"><dt>进程</dt><dd id="pid">—</dd></div>
+              <div class="stat"><dt>界面</dt><dd id="ui-flags">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="card" id="name-card" hidden>
+            <div class="card-head"><div><h2>角色命名</h2><p class="sub"><code>POST /api/name</code></p></div></div>
+            <form id="name-form" class="form-row">
+              <label class="field grow"><span id="name-label">角色名</span><input name="name" maxlength="32" required autocomplete="off"></label>
+              <button class="btn primary">确定名字</button>
+            </form>
+          </article>
+
+          <article class="card dialogue-card" id="dialogue-card" hidden>
+            <div class="card-head"><div><h2>对话</h2><p class="sub">游戏消息窗口</p></div></div>
+            <blockquote class="dialogue" id="dialogue"></blockquote>
+            <ul class="choice-list" id="dialogue-choices"></ul>
+          </article>
+
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2>可用操作</h2><p class="sub"><code>POST /api/game/act</code> · 窗口分页 <code>/api/game/window</code></p></div>
+            </div>
+            <div id="semantic-actions" class="semantic"><div class="empty">启动游戏后显示当前可用操作</div></div>
+          </article>
+
+          <article class="card span-2" id="battle-card" hidden>
+            <div class="card-head"><div><h2>战斗</h2><p class="sub" id="battle-phase"></p></div></div>
+            <div class="battlers" id="enemies"></div>
+            <ol class="log" id="battle-log"></ol>
+          </article>
+
+          <article class="card span-2" id="party-card" hidden>
+            <div class="card-head">
+              <div><h2>队伍</h2><p class="sub">成员、装备与库存</p></div>
+              <span class="gold" id="gold"></span>
+            </div>
+            <div class="members" id="members"></div>
+            <div class="inv-head">
+              <h3>库存 <small id="inv-count"></small></h3>
+              <input type="search" id="inv-filter" placeholder="筛选物品" aria-label="筛选物品">
+            </div>
+            <div class="table-wrap"><table class="table" id="inventory"><thead><tr><th>ID</th><th>名称</th><th>类型</th><th class="num">数量</th></tr></thead><tbody></tbody></table></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 自动探索 -->
+      <section class="view" data-panel="autoplay" hidden>
+        <div class="grid two">
+          <article class="card">
+            <div class="card-head"><div><h2>自动探索</h2><p class="sub"><code>POST /api/play</code> · 遇到选择、特殊场景或步数上限时停下</p></div></div>
+            <form id="play" class="play-form">
+              <label class="field">操作步数 <output id="steps-out">12</output>
+                <input type="range" name="steps" id="steps" min="1" max="120" value="12">
+              </label>
+              <div class="quick" id="steps-quick">
+                <button type="button" data-steps="4">4</button><button type="button" data-steps="12">12</button><button type="button" data-steps="24">24</button><button type="button" data-steps="32">32</button>
+              </div>
+              <button class="btn primary block"><svg><use href="#i-auto"/></svg>开始探索</button>
+            </form>
+            <div id="play-result" class="play-result" hidden></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <div><h2>任务统计</h2><p class="sub"><code>GET /api/history</code></p></div>
+              <button class="icon-btn" id="history-refresh" aria-label="刷新记录"><svg><use href="#i-refresh"/></svg></button>
+            </div>
+            <div class="kpis" id="history-kpis"></div>
+            <div class="reason-bar" id="reason-bar"></div>
+            <ul class="legend" id="reason-legend"></ul>
+          </article>
+          <article class="card span-2">
+            <div class="card-head"><div><h2>最近任务</h2><p class="sub">点击展开查看起止状态与按键序列</p></div></div>
+            <ol class="timeline" id="history"></ol>
+          </article>
+        </div>
+      </section>
+
+      <!-- 世界 -->
+      <section class="view" data-panel="world" hidden>
+        <div class="grid two">
+          <article class="card">
+            <div class="card-head"><div><h2><svg class="h-ico"><use href="#i-route"/></svg>路线规划</h2><p class="sub"><code>GET /api/game/route</code> · 按当前地图通行规则规划，不移动角色</p></div></div>
+            <form id="route-form" class="form-row">
+              <label class="field">X <input type="number" name="x" required></label>
+              <label class="field">Y <input type="number" name="y" required></label>
+              <button class="btn primary">规划</button>
+            </form>
+            <p class="meta" id="route-origin"></p>
+            <div id="route-result"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <div><h2><svg class="h-ico"><use href="#i-scene"/></svg>场景清单</h2><p class="sub"><code>GET /api/game/scenes</code></p></div>
+              <button class="icon-btn" id="scenes-refresh" aria-label="刷新场景"><svg><use href="#i-refresh"/></svg></button>
+            </div>
+            <input type="search" id="scene-filter" placeholder="筛选场景类" aria-label="筛选场景类">
+            <div id="scenes" class="scene-groups"><div class="empty">游戏运行后加载</div></div>
+          </article>
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2><svg class="h-ico"><use href="#i-event"/></svg>附近事件</h2><p class="sub">来自 <code>game/observe</code> 的地图事件</p></div>
+            </div>
+            <div class="table-wrap"><table class="table" id="events"><thead><tr><th>ID</th><th>名称</th><th>位置</th><th>触发</th><th class="num">距离</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+          </article>
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2>事件指令</h2><p class="sub"><code>GET /api/game/event</code> · 省略 ID 查看执行中的事件</p></div>
+              <form id="event-form" class="form-row compact">
+                <label class="field">事件 ID <input type="number" name="event_id" min="0" placeholder="执行中"></label>
+                <button class="btn">查看</button>
+              </form>
+            </div>
+            <div id="event-meta" class="meta"></div>
+            <ol class="commands" id="event-commands"><li class="empty">选择事件或查看当前执行中的事件</li></ol>
+            <div class="pager" id="event-pager"></div>
+          </article>
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2><svg class="h-ico"><use href="#i-flag"/></svg>开关与变量</h2><p class="sub"><code>GET /api/game/flags</code></p></div>
+              <div class="segmented" id="flag-kind">
+                <button data-kind="switch" aria-pressed="true">开关</button>
+                <button data-kind="variable" aria-pressed="false">变量</button>
+              </div>
+            </div>
+            <div class="inv-head"><span class="meta" id="flag-count"></span><input type="search" id="flag-filter" placeholder="筛选名称或 ID（当前页）" aria-label="筛选"><label class="switch"><input type="checkbox" id="flag-named"><span>仅显示有名称</span></label></div>
+            <div class="flag-grid" id="flags"><div class="empty">游戏运行后加载</div></div>
+            <div class="pager" id="flag-pager"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 数据库 -->
+      <section class="view" data-panel="data" hidden>
+        <div class="browser">
+          <article class="card pane files-pane">
+            <div class="card-head"><div><h2>数据文件</h2><p class="sub"><code>GET /api/data</code> <span id="data-total"></span></p></div></div>
+            <input type="search" id="file-filter" placeholder="筛选文件" aria-label="筛选文件">
+            <div class="file-list" id="data-files"></div>
+          </article>
+          <article class="card pane records-pane">
+            <div class="card-head">
+              <div><h2 id="records-title">记录</h2><p class="sub"><code>GET /api/records</code> <span id="data-count"></span></p></div>
+            </div>
+            <input type="search" id="record-filter" placeholder="筛选已加载的记录" aria-label="筛选记录">
+            <div class="record-list" id="records"><div class="empty">选择左侧数据文件</div></div>
+            <button class="btn block" id="more-data" hidden>加载更多</button>
+          </article>
+          <article class="card pane detail-pane">
+            <div class="card-head">
+              <div><h2 id="record-heading">详情</h2><p class="sub" id="record-class"></p></div>
+              <div class="btn-row">
+                <button class="btn small" id="tree-expand">展开</button>
+                <button class="btn small" id="tree-collapse">折叠</button>
+                <button class="btn small" id="record-copy">复制 JSON</button>
+              </div>
+            </div>
+            <div class="tree" id="record-detail"><div class="empty">选择一条记录</div></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 素材 -->
+      <section class="view" data-panel="assets" hidden>
+        <article class="card">
+          <div class="card-head">
+            <div><h2>素材浏览</h2><p class="sub"><code>GET /api/assets</code> · 预览 <code>/media/…</code> <span id="asset-total"></span></p></div>
+            <div class="segmented" id="asset-layout">
+              <button data-layout="grid" aria-pressed="true">网格</button>
+              <button data-layout="list" aria-pressed="false">列表</button>
+            </div>
           </div>
-        </details>
-      </article>
-      <article class="card">
-        <h2>自动探索</h2>
-        <form id="play" class="actions stack">
-          <label>操作步数 <input name="steps" type="number" value="12" min="1" max="120" required></label>
-          <button class="primary">开始探索</button>
-        </form>
-        <h3>最近任务</h3>
-        <ol class="history" id="history"></ol>
-      </article>
-    </section>
-    <section class="workspace" data-panel="data" hidden>
-      <article class="card">
-        <h2>数据文件</h2>
-        <label class="control-label">选择文件 <select id="data-file"></select></label>
-        <p id="data-count" class="hint"></p>
-        <div class="records" id="records"></div>
-        <button id="more-data" hidden>更多记录</button>
-      </article>
-      <article class="card detail">
-        <h2>记录内容</h2>
-        <pre id="record-detail">选择一条记录</pre>
-      </article>
-    </section>
-    <section class="workspace" data-panel="assets" hidden>
-      <article class="card">
-        <h2>素材库</h2>
-        <form class="actions" id="asset-search">
-          <label class="visually-hidden" for="asset-query">搜索素材</label>
-          <input id="asset-query" type="search" placeholder="按路径或文件名搜索">
-          <button>搜索</button>
-        </form>
-        <div class="assets" id="assets"></div>
-        <button id="more-assets" hidden>更多素材</button>
-      </article>
-      <article class="card detail">
-        <h2>素材预览</h2>
-        <p class="hint" id="asset-name">选择图片、音频或视频</p>
-        <div class="preview" id="asset-preview"></div>
-      </article>
-    </section>
-  </main>
+          <form id="asset-search" class="search-bar">
+            <svg><use href="#i-search"/></svg>
+            <input type="search" id="asset-query" placeholder="搜索路径，例如 Faces、BGM、.ogg" aria-label="搜索素材">
+            <button class="btn primary">搜索</button>
+          </form>
+          <div class="chips" id="asset-chips">
+            <button data-q="" aria-pressed="true">全部</button>
+            <button data-q="Graphics/Characters">角色</button>
+            <button data-q="Graphics/Faces">头像</button>
+            <button data-q="Graphics/Pictures">图片</button>
+            <button data-q="Graphics/Battlers">战斗图</button>
+            <button data-q="Graphics/Parallaxes">远景</button>
+            <button data-q="Graphics/System">系统</button>
+            <button data-q="Audio/BGM">BGM</button>
+            <button data-q="Audio/BGS">BGS</button>
+            <button data-q="Audio/SE">音效</button>
+            <button data-q="Audio/ME">ME</button>
+            <button data-q="Movies">影像</button>
+          </div>
+          <div class="asset-grid" id="assets" data-layout="grid"></div>
+          <button class="btn block" id="more-assets" hidden>加载更多</button>
+        </article>
+      </section>
+
+      <!-- 引擎 -->
+      <section class="view" data-panel="engine" hidden>
+        <article class="card">
+          <div class="card-head"><div><h2>引擎方法索引</h2><p class="sub"><code>GET /api/game/engine-api</code> · 正在运行的 RGSS 类、方法、参数与脚本位置</p></div></div>
+          <form id="engine-search" class="search-bar">
+            <svg><use href="#i-search"/></svg>
+            <input type="search" id="engine-query" placeholder="类名或方法名，例如 Scene_Battle、update" aria-label="搜索方法">
+            <button class="btn primary">搜索</button>
+          </form>
+          <div class="chips" id="engine-chips">
+            <button data-q="Scene_Map">Scene_Map</button><button data-q="Scene_Battle">Scene_Battle</button><button data-q="Game_Player">Game_Player</button><button data-q="Window_Message">Window_Message</button><button data-q="Game_Interpreter">Game_Interpreter</button>
+          </div>
+          <p class="meta" id="engine-total"></p>
+          <div class="methods" id="methods"><div class="empty">输入关键字搜索（需游戏运行）</div></div>
+          <button class="btn block" id="more-methods" hidden>加载更多</button>
+        </article>
+      </section>
+
+      <!-- API -->
+      <section class="view" data-panel="api" hidden>
+        <div class="grid two">
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2>接口总览</h2><p class="sub">全部 HTTP 接口、所在页面与最近一次调用结果。<a href="/openapi.json" target="_blank" rel="noopener">openapi.json</a></p></div>
+              <button class="btn" id="probe-all"><svg><use href="#i-refresh"/></svg>探测只读接口</button>
+            </div>
+            <div class="table-wrap"><table class="table api-table" id="api-table"><thead><tr><th>方法</th><th>路径</th><th>用途</th><th>页面</th><th>最近</th><th></th></tr></thead><tbody></tbody></table></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><div><h2>调用记录</h2><p class="sub">本页面发出的请求</p></div><button class="btn small" id="log-clear">清空</button></div>
+            <ol class="activity" id="activity"></ol>
+          </article>
+          <article class="card">
+            <div class="card-head"><div><h2 id="response-title">响应</h2><p class="sub" id="response-sub">点击接口行查看最近响应</p></div></div>
+            <div class="tree" id="response-view"><div class="empty">暂无数据</div></div>
+          </article>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <dialog id="asset-dialog" class="dialog">
+    <div class="dialog-head">
+      <strong id="asset-name"></strong>
+      <button class="icon-btn" id="asset-close" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="dialog-body" id="asset-preview"></div>
+    <div class="dialog-foot"><span class="meta" id="asset-meta"></span><a class="btn small" id="asset-open" target="_blank" rel="noopener">新窗口打开</a></div>
+  </dialog>
 </body>
 </html>

@@ -1,4 +1,4 @@
-module LilycoBlackSouls
+module LilycoGame
   module Live
     extend self
 
@@ -30,7 +30,7 @@ module LilycoBlackSouls
     end
 
     def update_observation
-      unless requested?('live-state.lock') && SceneManager.scene
+      unless requested?('live-state.lock') && LilycoCompat.scene
         @observation = nil
         remove_file(OBSERVATION)
         return
@@ -43,11 +43,11 @@ module LilycoBlackSouls
       return if comparable == @observation
 
       @observation = comparable
-      LilycoBlackSouls.publish(OBSERVATION, next_state)
+      LilycoGame.publish(OBSERVATION, next_state)
     end
 
     def update_frame
-      unless requested?('live-frame.lock') && SceneManager.scene
+      unless requested?('live-frame.lock') && LilycoCompat.scene
         @last_pixels = nil
         remove_file(FRAME)
         return
