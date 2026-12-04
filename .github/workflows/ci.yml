@@ -23,6 +23,7 @@ jobs:
       - run: ruby -c engine/live.rb
       - run: ruby -c engine/semantic.rb
       - run: ruby -c engine/scene_controls.rb
+      - run: ruby -c engine/trainer.rb
       - run: ruby tests/semantic_test.rb
   desktop:
     strategy:

@@ -2,7 +2,7 @@
 LilycoJson = HTTPLite::JSON
 
 module LilycoGame
-  ROOT = ENV.fetch('LILYCO_GAME_SESSION')
+  ROOT = ENV['LILYCO_GAME_SESSION'] || __dir__
   DIRECTIONS = { 'down' => 2, 'left' => 4, 'right' => 6, 'up' => 8 }.freeze
   BUTTONS = {
     'down' => :DOWN, 'left' => :LEFT, 'right' => :RIGHT, 'up' => :UP,
@@ -20,8 +20,13 @@ module LilycoGame
     take_request unless @active
     publish('state.json', snapshot) if frame % 12 == 1
     Live.update if defined?(Live)
-  rescue SystemCallError, RuntimeError => error
-    warn("[lilyco] #{error.message}")
+  rescue StandardError => error
+    warn("[lilyco] #{error.class}: #{error.message}")
+  rescue Exception => error # rubocop:disable Lint/RescueException
+    # MKXPError inherits straight from Exception, so a bare rescue misses it and
+    # the engine turns it into a blocking "MKXPError occured" dialog.
+    raise if error.is_a?(SystemExit) || error.is_a?(Interrupt)
+    warn("[lilyco] #{error.class}: #{error.message}")
   end
 
   def self.answer_modal_action
@@ -47,11 +52,20 @@ module LilycoGame
     path = File.join(ROOT, 'request.json')
     return unless File.file?(path)
 
-    request = LilycoJson.parse(File.read(path))
-    File.delete(path)
-    return unless request['id'].is_a?(String)
+    # A half-written or malformed request must never escape into the game loop:
+    # dropping it costs one command, letting it raise kills the whole frame.
+    begin
+      request = LilycoJson.parse(File.read(path))
+    rescue Exception => error # rubocop:disable Lint/RescueException
+      # MKXPError inherits straight from Exception.
+      warn("[lilyco] ignored an unreadable request: #{error.class}: #{error.message}")
+      request = nil
+    ensure
+      File.delete(path) if File.file?(path)
+    end
+    return unless request.is_a?(Hash) && request['id'].is_a?(String)
 
-    if %w[observe act catalog flags route event scenes window].include?(request['key'])
+    if %w[observe act catalog flags route event scenes window trainer trainer-report].include?(request['key'])
       handle_semantic(request)
       return
     end
@@ -92,6 +106,8 @@ module LilycoGame
     when 'route' then Semantic.route(request.fetch('payload'))
     when 'event' then { 'event' => Semantic.event_commands(request.fetch('payload')) }
     when 'scenes' then Semantic.scene_inventory
+    when 'trainer' then { 'error' => Trainer.apply(request.fetch('payload')), 'report' => Trainer.report({}), 'observation' => Semantic.observation }
+    when 'trainer-report' then Trainer.report(request['payload'] || {})
     when 'window' then { 'window' => Semantic.window_page(request.fetch('payload')) }
     end
     reply(request.fetch('id'), value)

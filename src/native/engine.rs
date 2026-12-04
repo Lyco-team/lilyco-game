@@ -26,6 +26,7 @@ const LIVE_HOOK: &str = include_str!("../../engine/live.rb");
 const LEASE: &str = include_str!("../../engine/lease.rb");
 const COMPAT: &str = include_str!("../../engine/compat.rb");
 const BOOTSTRAP: &str = include_str!("../../engine/bootstrap.rb");
+const TRAINER: &str = include_str!("../../engine/trainer.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -340,6 +341,7 @@ impl Engine {
             ("bridge.rb", HOOK),
             ("semantic.rb", SEMANTIC),
             ("scene_controls.rb", SCENE_CONTROLS),
+            ("trainer.rb", TRAINER),
             ("live.rb", LIVE_HOOK),
             ("bootstrap.rb", BOOTSTRAP),
         ] {

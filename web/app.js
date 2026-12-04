@@ -64,6 +64,8 @@ const ENDPOINTS = [
   {m: "GET", p: "/api/data", d: "RGSS 数据文件列表", view: "data", probe: ""},
   {m: "GET", p: "/api/records", d: "读取数据文件中的记录", view: "data", probe: "?file=Data%2FActors.rvdata2"},
   {m: "GET", p: "/api/assets", d: "搜索本机图片、音频和视频素材", view: "assets", probe: ""},
+  {m: "POST", p: "/api/game/trainer", d: "改动运行中的游戏：开关、变量、金钱、物品、角色、传送、公共事件、回想解锁、Ruby 与存档", view: "trainer"},
+  {m: "GET", p: "/api/game/trainer", d: "回想房间、回想开关、队伍状态与最近一次 Ruby 结果", view: "trainer", probe: ""},
   {m: "GET", p: "/api/game/engine-api", d: "搜索已加载的类、方法与脚本位置", view: "engine", probe: "?search=Scene_Map"},
   {m: "GET", p: "/healthz", d: "服务存活检查", view: "api", probe: ""},
   {m: "GET", p: "/readyz", d: "数据库就绪检查", view: "api", probe: ""},
@@ -76,6 +78,7 @@ const VIEWS = {
   world: ["世界", "路线 · 事件 · 开关变量"],
   data: ["数据库", "RGSS Ruby Marshal 数据"],
   assets: ["素材", "图像 · 音频 · 影像"],
+  trainer: ["修改器", "回想解锁 · 数据修改 · Ruby 调试"],
   engine: ["引擎", "RGSS 方法索引"],
   api: ["API", "接口总览 · 调用记录"],
 };
@@ -315,6 +318,7 @@ function renderObservation(obs, snap) {
     renderParty(obs?.party);
   }
   if (state.view === "world") renderEvents(obs);
+  if (state.view === "trainer" && state.running) refreshTrainer();
 }
 
 /* ---------- dialogue ---------- */
@@ -738,6 +742,124 @@ function renderFlags() {
   }) : [empty("本页没有匹配项")]));
 }
 
+/* ---------- trainer ---------- */
+const trainerState = {report: null, timer: null};
+function refreshTrainer() {
+  if (trainerState.timer) return;
+  trainerState.timer = setTimeout(() => { trainerState.timer = null; loadTrainer(); }, 800);
+}
+
+async function trainerApply(action, note) {
+  return task(note || "修改中…", async () => {
+    const outcome = await api("game/trainer", action);
+    if (outcome?.error) throw new ApiError(outcome.error, 200, "trainer");
+    if (outcome?.report) {
+      trainerState.report = outcome.report;
+      renderTrainer();
+    }
+    if (outcome?.observation) {
+      state.obs = outcome.observation;
+      observation(outcome.observation);
+    }
+    if (action.action === "eval" && outcome?.report?.last_result) showEval(outcome.report.last_result);
+    toast("已执行", "ok", 1600);
+    return outcome;
+  });
+}
+
+function showEval(result) {
+  const box = byId("trainer-eval-result");
+  box.hidden = false;
+  const parts = [];
+  if (result.output) parts.push(result.output.replace(/\n$/, ""));
+  if (result.value != null) parts.push(`=> ${result.value}`);
+  if (result.error) parts.push(`!! ${result.error}`);
+  box.dataset.state = result.error ? "bad" : "ok";
+  box.textContent = parts.join("\n") || "（无输出）";
+}
+
+async function loadTrainer() {
+  try {
+    trainerState.report = await api("game/trainer");
+    renderTrainer();
+  } catch (error) {
+    const root = byId("trainer-stats");
+    root.dataset.state = "bad";
+    byId("trainer-rooms").textContent = error.message;
+    for (const id of ["trainer-switches", "trainer-gold", "trainer-totals", "trainer-debug", "trainer-party-count"]) byId(id).textContent = "—";
+  }
+}
+
+function renderTrainer() {
+  const report = trainerState.report;
+  if (!report) return;
+  const rooms = report.recall_maps || [];
+  byId("trainer-rooms").textContent = rooms.length ? rooms.map(r => `${r.name}（#${r.id}）`).join(" · ") : "未找到";
+  byId("trainer-switches").textContent = (report.recall_switches || []).length
+    ? `${report.recall_switches.length} 个 · ${report.recall_unlocked ? "已解锁" : "未解锁"}`
+    : "未找到";
+  byId("trainer-gold").textContent = report.gold == null ? "—" : String(report.gold);
+  byId("trainer-totals").textContent = `${report.switch_total} / ${report.variable_total}`;
+  byId("trainer-debug").textContent = report.debug_scene ? "可用" : "不可用";
+  byId("trainer-party-count").textContent = `${(report.party || []).length} 人`;
+  byId("trainer-unlock-meta").textContent = (report.recall_switches || []).length
+    ? `将打开 ${report.recall_switches.length} 个开关：${report.recall_switches.join(", ")}`
+    : "";
+  const body = byId("trainer-party").querySelector("tbody");
+  const party = report.party || [];
+  body.replaceChildren(...(party.length ? party.map(actor => h("tr", {},
+    h("td", {text: String(actor.id)}),
+    h("td", {text: actor.name}),
+    h("td", {class: "num", text: String(actor.level)}),
+    h("td", {class: "num", text: `${actor.hp}/${actor.max_hp}`}),
+    h("td", {class: "num", text: `${actor.mp}/${actor.max_mp}`}),
+    h("td", {}, h("button", {class: "btn small", type: "button", text: "恢复",
+      onclick: () => trainerApply({action: "set_actor", id: actor.id, recover: true}, "恢复中…")})))) : [
+    h("tr", {}, h("td", {colspan: "6"}, h("span", {class: "empty", text: "队伍为空"})))]));
+}
+
+function bindTrainer() {
+  byId("trainer-refresh").addEventListener("click", () => loadTrainer());
+  byId("trainer-unlock").addEventListener("click", () => trainerApply({action: "unlock_recall"}, "解锁回想到…"));
+  byId("trainer-recall-room").addEventListener("click", async () => {
+    const room = trainerState.report?.recall_maps?.[0];
+    if (!room) { toast("没有找到回想房间", "bad"); return; }
+    await trainerApply({action: "teleport", map_id: room.id, x: 10, y: 10}, "传送中…");
+  });
+  byId("trainer-heal").addEventListener("click", () => trainerApply({action: "heal_party"}, "恢复中…"));
+  byId("trainer-debug-scene").addEventListener("click", () => trainerApply({action: "open_debug"}, "打开调试菜单…"));
+  byId("trainer-save").addEventListener("click", () => trainerApply({action: "save", slot: 1}, "保存中…"));
+  byId("trainer-gold-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const value = Number(event.currentTarget.elements.value.value);
+    trainerApply({action: "set_gold", value}, "设置金钱…");
+  });
+  byId("trainer-item-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.currentTarget.elements;
+    trainerApply({action: "give_item", kind: form.kind.value, id: Number(form.id.value), count: Number(form.count.value || 1)}, "给予物品…");
+  });
+  byId("trainer-switch-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.currentTarget.elements;
+    trainerApply({action: "set_switch", id: Number(form.id.value), value: form.value.value === "true"}, "写入开关…");
+  });
+  byId("trainer-variable-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.currentTarget.elements;
+    const raw = form.value.value.trim();
+    const numeric = Number(raw);
+    const value = raw !== "" && !Number.isNaN(numeric) ? numeric : raw;
+    trainerApply({action: "set_variable", id: Number(form.id.value), value}, "写入变量…");
+  });
+  byId("trainer-eval-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const code = event.currentTarget.elements.code.value;
+    if (!code.trim()) { toast("请输入要执行的 Ruby", "bad"); return; }
+    trainerApply({action: "eval", code}, "执行 Ruby…");
+  });
+}
+
 /* ---------- JSON tree ---------- */
 function primitive(value) {
   if (value === null) return h("span", {class: "z", text: "nil"});
@@ -1006,6 +1128,7 @@ function showView(view) {
     if (!byId("scenes").dataset.loaded) loadScenes();
     if (!byId("flags").dataset.loaded) loadFlags(0);
   }
+  if (view === "trainer") loadTrainer();
   updateLivePreview();
   if (initialized.has(view)) return;
   initialized.add(view);
@@ -1103,6 +1226,9 @@ function bind() {
   }));
   byId("flag-filter").addEventListener("input", renderFlags);
   byId("flag-named").addEventListener("change", renderFlags);
+
+  // trainer
+  bindTrainer();
 
   // data
   byId("file-filter").addEventListener("input", renderFiles);

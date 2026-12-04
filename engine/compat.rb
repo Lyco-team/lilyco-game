@@ -5,6 +5,14 @@
 module LilycoCompat
   module_function
 
+  # Where this run keeps its request/reply files. The environment variable is
+  # what the desktop launcher sets; the Android launcher only knows the
+  # absolute path of the scripts it extracted, so fall back to this file's own
+  # directory, which is always the session directory.
+  def session
+    ENV['LILYCO_GAME_SESSION'] || __dir__
+  end
+
   def scene
     return SceneManager.scene if defined?(SceneManager) && SceneManager.respond_to?(:scene)
     $scene

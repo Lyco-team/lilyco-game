@@ -7,6 +7,7 @@ mod package;
 mod platform;
 mod play;
 mod semantic;
+mod trainer;
 mod web;
 
 use std::{
@@ -50,6 +51,7 @@ impl SafetyPolicy for NativePolicy {
                     | "native-name"
                     | "game-act"
                     | "game-dump"
+                    | "game-trainer"
             )
         {
             return GateDecision::Allow;
@@ -422,9 +424,34 @@ fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dy
             blocking(move || semantic::event(&events, input))
         },
     )?;
+    let reporter = engine.clone();
+    let searcher = engine.clone();
     api.get_query(Operation::new("game-engine-api", "Search the live RGSS method index, including custom game scripts; returns signatures and script locations"), "/api/game/engine-api", move |input: semantic::CatalogQuery| {
-        let engine = engine.clone();
-        blocking(move || semantic::catalog(&engine, input))
+        let searcher = searcher.clone();
+        blocking(move || semantic::catalog(&searcher, input))
     })?;
+    let changer = engine.clone();
+    api.post_json(
+        Operation::new(
+            "game-trainer",
+            "Change the running game: switches, variables, gold, items, actors, teleport, common events, recollection unlocks, Ruby evaluation and saves",
+        ),
+        "/api/game/trainer",
+        move |input: trainer::Action| {
+            let changer = changer.clone();
+            blocking(move || trainer::apply(&changer, input))
+        },
+    )?;
+    api.get_query(
+        Operation::new(
+            "game-trainer-report",
+            "Read the recollection rooms, the switches that gate them, party state and the last Ruby result",
+        ),
+        "/api/game/trainer",
+        move |input: trainer::ReportQuery| {
+            let reporter = reporter.clone();
+            blocking(move || trainer::report(&reporter, input))
+        },
+    )?;
     Ok(())
 }

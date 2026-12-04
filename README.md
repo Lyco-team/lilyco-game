@@ -39,6 +39,8 @@ lgame --native --dashboard
 | `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
 | `game-engine-api` | GET `/api/game/engine-api?search=Scene_Battle` | 搜索已加载的类和方法、参数、可见性及脚本位置 |
 | `game-runtime` | GET `/api/game/runtime` | 本机游戏的 RGSS 版本与脚本、数据、归档文件名 |
+| `game-trainer` | POST `/api/game/trainer` | 改动运行中的游戏：开关、变量、金钱、物品、角色、传送、公共事件、回想解锁、Ruby 与存档 |
+| `game-trainer-report` | GET `/api/game/trainer` | 回想房间、回想开关、队伍状态与最近一次 Ruby 结果 |
 
 动作示例
 
@@ -49,6 +51,8 @@ lgame --native --dashboard
 `game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 
 WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的桌面主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
+
+`game-trainer` 是给玩家用的修改器：`unlock_recall` 自动找出回想房间（调用公共事件的页面所在的地图）并打开它的开关，`set_switch`/`set_variable`/`set_gold`/`give_item`/`set_actor`/`heal_party` 改动运行中的存档数据，`teleport`/`common_event`/`save` 复用原游戏的传送与存档，`eval` 在游戏进程里执行 Ruby 并返回输出与结果，`open_debug` 进入游戏自带的调试场景。WebUI 的「修改器」页把这些动作做成表单。
 
 Android/Waydroid 上可以用原生 WebView app 打开同一个 dashboard，实时画面和屏幕按键都能操作托管游戏。完整流程和可重复的冒烟测试见 [Android / Waydroid 冒烟测试](docs/android-waydroid.md)。
 
@@ -70,6 +74,7 @@ lgame --native native-stop --input null
 - Rust 通过私有目录中的原子消息文件向 mkxp-z 发送语义命令。Ruby 扩展调用原游戏的地图移动、事件、对话和窗口处理，并在 mkxp-z 内索引已加载的脚本方法。
 - 数据读取使用 [alox-48](https://github.com/Speak2Erase/alox-48) 解析 Ruby Marshal。资产预览读取选定游戏目录中的媒体文件。
 - 桌面适配覆盖 Linux、Windows 和 macOS，游戏和 mkxp-z 引擎分开安装。CI 在这三个系统上运行 Rust 回归测试。
+- 修改器由 `src/native/trainer.rs`（请求/回执结构）、`engine/trainer.rb`（在原游戏对象上执行）和 `web/app.js` 的「修改器」页组成。Android 版把同一组 `engine/*.rb` 打进 assets，由启动器解出后加入 `preloadScript`，因此在手机上不依赖 dashboard 也能用。
 - RGSS1/2/3 的差异集中在 `src/rgss.rs`（脚本表、数据扩展名、归档扩展名）和 `engine/compat.rb`（场景切换与消息窗口）。mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接统一从 `engine/bootstrap.rb` 在首个 `Input.update` 时注入，三个版本走同一条路径；游戏未定义的类只让对应的可选钩子保持待定，不影响其余操作。
 
 ```sh
@@ -78,6 +83,7 @@ cargo test --locked --features native
 ruby -c engine/bootstrap.rb
 ruby -c engine/bridge.rb
 ruby -c engine/compat.rb
+ruby -c engine/trainer.rb
 ruby tests/semantic_test.rb
 node --check web/app.js
 ```

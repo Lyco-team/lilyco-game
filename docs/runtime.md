@@ -50,3 +50,18 @@ HTTP 对应 `POST /api/game/dump`。导出位于会话目录的 `exports/`，响
 手机和平板在游玩模式中显示可长按的屏幕方向键和确定、返回、菜单按钮。竖屏把按键放在画面下方，横屏把按键放在两侧。设备已连接手柄时，先按一下手柄按键，使浏览器识别设备。标准键位使用左摇杆或十字键移动、底部按键确定、右侧按键返回、Start 打开可用的游戏菜单。提示会按 Xbox 式、PlayStation 或 Nintendo 的常见键帽显示。切换窗口和断开手柄都会释放输入。
 
 移动浏览器与桌面浏览器使用同一个工作台。网页客户端的输入交给运行 mkxp-z 的主机。跨设备访问沿用工作台的回环地址与受控端口转发。
+
+## 修改器接口
+
+`POST /api/game/trainer` 与 `GET /api/game/trainer` 由 `src/native/trainer.rs` 定义、`engine/trainer.rb` 执行。写动作直接作用在运行中的 `$game_*` 对象上，读动作回报回想房间、回想开关、队伍与最近一次 Ruby 结果。
+
+| 动作 | 作用 |
+| --- | --- |
+| `unlock_recall` | 打开回想房间的开关；房间靠「有条件开关且调用公共事件」的页面自动识别，`map_id` 可指定 |
+| `set_switch` / `set_variable` | 写入开关或变量，ID 越界会被拒绝 |
+| `set_gold` / `give_item` / `set_actor` / `heal_party` | 改动金钱、库存与角色状态 |
+| `teleport` / `common_event` / `save` | 复用原游戏的传送、公共事件与存档流程 |
+| `eval` | 在游戏进程里执行 Ruby，返回 `value`、`output` 与 `error` |
+| `open_debug` | 进入游戏自带的调试场景；游戏没有该场景时返回错误 |
+
+`eval` 没有超时看门狗：阻塞表达式会卡住它被调用的那一帧，和原引擎的调试控制台一致。手机端把同一组脚本放进 APK 的 assets，由启动器解出后加入 `preloadScript`，所以 APK 不依赖桌面 dashboard。

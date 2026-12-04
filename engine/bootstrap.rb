@@ -16,13 +16,14 @@ module LilycoGame
   module Bootstrap
     RETRY_WARNING = 600
     # Loaded in this order: the adapter first, then the bridge itself.
-    FILES = %w[compat.rb bridge.rb semantic.rb scene_controls.rb live.rb].freeze
+    FILES = %w[compat.rb bridge.rb semantic.rb scene_controls.rb trainer.rb live.rb].freeze
 
     @hooks = []
     @loaded = []
     @failures = 0
     @warned = false
-    @scripts = FILES.map { |name| File.join(ENV.fetch('LILYCO_GAME_SESSION'), name) }
+    @root = ENV['LILYCO_GAME_SESSION'] || __dir__
+    @scripts = FILES.map { |name| File.join(@root, name) }
 
     class << self
       # Queues a patch that needs constants the game defines.
