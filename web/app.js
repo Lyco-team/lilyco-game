@@ -1,3 +1,4 @@
+import {createPlayer, directionalSources} from "/play.js";
 import {gameEvents, liveImage, heldMovement, bindHeldButtons} from "/live.js";
 
 const byId = id => document.getElementById(id);
@@ -9,6 +10,7 @@ let assetQuery = "";
 const initialized = new Set();
 const windowPages = new Map();
 let lastObservation;
+let player;
 let lastActions = "";
 
 async function api(path, input) {
@@ -53,6 +55,7 @@ async function refresh() {
 function showObservation(observation) {
   showState(observation?.state);
   showActions(observation);
+  player?.update(observation);
   updateLiveImage(!!observation);
 }
 
@@ -278,6 +281,7 @@ function preview(path) {
 const tryRead = async read => { try { await read(); } catch (error) { notify(error.message); } };
 document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => {
   const tab = button.dataset.tab;
+  holdInputs.clear();
   notify("");
   document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-selected", String(item === button)));
   document.querySelectorAll("[data-panel]").forEach(panel => { panel.hidden = panel.dataset.panel !== tab; });
@@ -306,26 +310,38 @@ byId("asset-search").addEventListener("submit", event => {
   void tryRead(assetList);
 });
 let bridgeSupportsLive = true;
-const hold = heldMovement(action => api("game/act", action));
+const holdInputs = directionalSources(heldMovement(action => api("game/act", action)));
 const canHold = key => Object.hasOwn(directions, key) && lastObservation?.actions.includes("hold_move");
-bindHeldButtons(document.querySelectorAll("[data-key]"), canHold, hold, button => run("step", {key:button.dataset.key}));
-const arrowKeys = {ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right"};
+const enabled = () => !byId("scene").closest("[data-panel]").hidden && Boolean(lastObservation);
+function tap(key) {
+  if (key === "menu") {
+    if (lastObservation?.actions.includes("open_menu")) void run("game/act", {action:"open_menu"});
+  } else if (key) {
+    void run("step", {key, frames:1});
+  }
+}
+bindHeldButtons(document.querySelectorAll("[data-key]"), canHold, key => holdInputs.set("touch", key), button => tap(button.dataset.key));
+player = createPlayer({frame:byId("live-frame"), expand:byId("expand-play"), indicator:byId("play-device"), naming:byId("name-form")}, {
+  hold:holdInputs.set, canHold, tap, enabled, modeChanged:updateLiveImage
+});
+const arrowKeys = {ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", Escape:"cancel"};
 let heldKeys = [];
 addEventListener("keydown", event => {
   const key = arrowKeys[event.key];
-  if (!canHold(key) || event.target.closest("input, textarea, select, dialog")) return;
+  if (!key || !enabled() || event.target.closest("input, textarea, select, dialog") || (key==="confirm" && event.target.closest("button"))) return;
   event.preventDefault();
   if (event.repeat) return;
+  if (!canHold(key)) { tap(key); return; }
   heldKeys = [...heldKeys.filter(old => old !== key), key];
-  hold(key);
+  holdInputs.set("keyboard", key);
 });
 addEventListener("keyup", event => {
   const key = arrowKeys[event.key];
   if (!heldKeys.includes(key)) return;
   heldKeys = heldKeys.filter(old => old !== key);
-  hold(heldKeys.at(-1) || null);
+  holdInputs.set("keyboard", heldKeys.at(-1) || null);
 });
-addEventListener("blur", () => { heldKeys = []; hold(null); });
+addEventListener("blur", () => { heldKeys = []; holdInputs.clear(); });
 const realtime = gameEvents(token, {
   observation: showObservation,
   connection(status) {
@@ -340,10 +356,10 @@ const realtime = gameEvents(token, {
   }
 });
 function updateLiveImage(running = byId("scene").textContent !== "—") {
-  liveImage(byId("live-frame"), bridgeSupportsLive && running && byId("auto-capture").checked && !document.hidden);
+  liveImage(byId("live-frame"), bridgeSupportsLive && running && (byId("auto-capture").checked || player?.isOpen()) && !document.hidden);
 }
 function updateLiveSubscription() {
-  if (document.hidden) { realtime.close(); hold(null); }
+  if (document.hidden) { realtime.close(); heldKeys = []; holdInputs.clear(); }
   else realtime.open();
   updateLiveImage();
 }

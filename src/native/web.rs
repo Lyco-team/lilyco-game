@@ -15,6 +15,8 @@ use super::{data::Catalog, engine::write_json, live};
 const HTML: &str = include_str!("../../web/index.html");
 const SCRIPT: &str = include_str!("../../web/app.js");
 const LIVE_JS: &str = include_str!("../../web/live.js");
+const PLAY_JS: &str = include_str!("../../web/play.js");
+const PLAY_CSS: &str = include_str!("../../web/play.css");
 const STYLE: &str = include_str!("../../web/style.css");
 
 pub fn attach(
@@ -43,6 +45,14 @@ pub fn attach(
         .route(
             "/live.js",
             get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], LIVE_JS) }),
+        )
+        .route(
+            "/play.js",
+            get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], PLAY_JS) }),
+        )
+        .route(
+            "/play.css",
+            get(|| async { ([(header::CONTENT_TYPE, "text/css")], PLAY_CSS) }),
         )
         .route(
             "/",
