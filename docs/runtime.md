@@ -10,11 +10,19 @@
 - 版本由脚本表自动识别：`Data/Scripts.rxdata` 是 RGSS1，`Scripts.rvdata` 是 RGSS2，`Scripts.rvdata2` 是 RGSS3。`game-runtime` 与 `GET /api/game/runtime` 返回识别结果和对应的数据、归档扩展名。
 - `game.engine` 指向引擎发行目录、其中的可执行文件，或任何带 `lgame-engine.json` 的目录。mkxp-z 目录要保留 `stdlib/`、`scripts/preload/` 及随附动态库，macOS 上使用 standalone 构建。
 - `game.rtp` 指向本机 RTP。Windows 下的 TOML 路径可以写作 `'C:\Games\RPGVXAce'`。
-- Linux 与 macOS 的会话目录用 `0700`。Windows 建议将它放在当前用户的 `LOCALAPPDATA` 下。
+- Linux 与 macOS 的会话目录用 `0700`。Windows 建议将它放在当前用户的 `LOCALAPPDATA` 下。会话目录与游戏目录在同一文件系统时，素材不会被复制第二份，见[素材只存一份](#素材只存一份)。
 
 运行时把可执行文件放到会话目录，使 mkxp-z 能在其默认工作目录找到本次 `mkxp.json`。`mkxp.json` 的 `rgssVersion` 取自识别到的版本，`1`、`2`、`3` 分别对应 XP、VX、VX Ace。
 
 mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接不依赖它：`engine/bootstrap.rb` 从 `preloadScript` 载入，在游戏第一次调用 `Input.update`（脚本表已加载完）时再载入 `compat.rb`、`bridge.rb`、`semantic.rb`、`scene_controls.rb` 和 `live.rb`。依赖游戏自定义类的钩子逐帧重试，缺少哪个类只让对应钩子待定。桥接通过会话锁确认运行进程，用同一套 JSON 协议执行动作。已有会话升级后可以继续读取，重新启动后加载新桥接。
+
+## 素材只存一份
+
+会话目录里只有 `Data/` 是拷贝：它是解包写入、也是引擎可能改动的地方。`Graphics/`、`Audio/`、`Movies/` 和字体走硬链接，和游戏目录共用同一份 inode。
+
+同一文件系统上，一个 2.2 GB 的游戏准备出来只占约 40 MB；实测 BLACK SOULS 的会话目录 `du -sh` 报 42 MB，游戏目录仍是 2.5 GB，`stat` 显示两边 inode 相同、链接数为 2。第二个会话、第二次准备、同一份 RTP 被多个游戏借用，都只增加目录项。
+
+跨文件系统（会话在 `/tmp` 这类 tmpfs 上、游戏在另一块盘）时 `fs::hard_link` 失败，`link_tree` 退回真实拷贝，结果与从前一致。删会话目录不会影响游戏目录：游戏自己始终持有那份 inode 的一个链接。
 
 ## 引擎后端
 

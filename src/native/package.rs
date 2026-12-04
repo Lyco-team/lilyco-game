@@ -23,12 +23,15 @@ pub fn prepare(source: &Path, target: &Path) -> Result<Version, Failure> {
         .prefix(".game-")
         .tempdir_in(parent)?;
     copy_tree(&source.join("Data"), &stage.path().join("Data"))?;
+    // Artwork and audio are read-only to the engine and make up most of a game
+    // folder, so they are linked rather than duplicated: every session then
+    // shares one copy on disk.
     for section in MEDIA_DIRS {
-        copy_tree(&source.join(section), &stage.path().join(section))?;
+        link_tree(&source.join(section), &stage.path().join(section))?;
     }
-    copy_tree(&source.join("fonts"), &stage.path().join("Fonts"))?;
+    link_tree(&source.join("fonts"), &stage.path().join("Fonts"))?;
     if !cfg!(windows) && !source.join("fonts").is_dir() {
-        copy_tree(&source.join("Fonts"), &stage.path().join("Fonts"))?;
+        link_tree(&source.join("Fonts"), &stage.path().join("Fonts"))?;
     }
     let ini = source.join("Game.ini");
     if !ini.is_file() {
@@ -130,6 +133,40 @@ pub fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Copies `source` into `target`, sharing files instead of duplicating them when
+/// both live on the same filesystem.
+///
+/// RPG Maker games keep their artwork and audio in folders the engine only ever
+/// reads, and those folders are most of the install. A session that links them
+/// costs a few kilobytes of directory entries instead of gigabytes, so several
+/// sessions, several games sharing one resource pack, and a re-prepare after a
+/// crash all stay cheap. Anything the link cannot cover (another filesystem, a
+/// permission the filesystem refuses) falls back to a real copy, so this is
+/// never worse than `copy_tree`.
+pub fn link_tree(source: &Path, target: &Path) -> io::Result<()> {
+    let kind = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata.file_type(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if kind.is_file() {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if fs::hard_link(source, target).is_ok() {
+            return Ok(());
+        }
+        io::copy(&mut File::open(source)?, &mut File::create(target)?)?;
+    } else if kind.is_dir() {
+        fs::create_dir_all(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            link_tree(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +196,56 @@ mod tests {
         );
         assert!(!source.join("Data").exists());
         prepare(&source, &target).unwrap();
+    }
+
+    #[test]
+    fn links_media_and_copies_data() {
+        let area = tempfile::tempdir().unwrap();
+        let source = area.path().join("source");
+        let target = area.path().join("target");
+        let data = b"scripts".to_vec();
+        fs::create_dir_all(source.join("Data")).unwrap();
+        fs::write(source.join("Data/Scripts.rvdata2"), &data).unwrap();
+        fs::write(source.join("Game.ini"), "Scripts=Data/Scripts.rvdata2").unwrap();
+        fs::create_dir_all(source.join("Graphics/Pictures")).unwrap();
+        fs::write(source.join("Graphics/Pictures/face.png"), b"art").unwrap();
+        fs::create_dir_all(source.join("Audio/BGM")).unwrap();
+        fs::write(source.join("Audio/BGM/theme.ogg"), b"music").unwrap();
+
+        assert_eq!(prepare(&source, &target).unwrap(), Version::VxAce);
+
+        let art = target.join("Graphics/Pictures/face.png");
+        assert_eq!(fs::read(&art).unwrap(), b"art");
+        let source_art = fs::metadata(source.join("Graphics/Pictures/face.png")).unwrap();
+        let linked_art = fs::metadata(&art).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(source_art.ino(), linked_art.ino(), "artwork is shared");
+            assert_eq!(
+                source_art.nlink(),
+                2,
+                "the game keeps its only other link, so deleting the session cannot lose it"
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = (source_art, linked_art);
+
+        // Data is what the engine and the archive unpacker write into, so it
+        // stays a private copy.
+        let scripts = target.join("Data/Scripts.rvdata2");
+        assert_eq!(fs::read(&scripts).unwrap(), data);
+        assert_ne!(
+            fs::metadata(source.join("Data/Scripts.rvdata2"))
+                .unwrap()
+                .len(),
+            0
+        );
+        fs::write(&scripts, b"changed").unwrap();
+        assert_eq!(
+            fs::read(source.join("Data/Scripts.rvdata2")).unwrap(),
+            data,
+            "writing the session copy must not touch the game folder"
+        );
     }
 }

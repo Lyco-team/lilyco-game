@@ -59,6 +59,8 @@ WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端
 
 `game-gallery` 把回想房间读成画廊：它扫描有开关条件、且会调用公共事件的页面，再按解释器的方式走一遍那些公共事件——显示图片开一帧、消除图片收一帧、BGM/BGS/音效各记到当前帧上，于是每个条目都带着自己的图片顺序、每张图停留的秒数和它周围的配乐。素材路径按 RGSS 的无扩展名规则探测，读不到的文件留空而不是猜一个路径。WebUI 的「回想」页把这份数据渲染成 CG 网格和可按原节奏自动播放的场景。
 
+托管游戏的会话目录只拷贝 `Data/`，`Graphics/`、`Audio/`、`Movies/` 和字体用硬链接共享，所以同一文件系统上再开一个会话不会把 2 GB 素材复制第二份（实测 BLACK SOULS 的会话目录 42 MB）。跨文件系统时退回普通拷贝。
+
 Android/Waydroid 上可以用原生 WebView app 打开同一个 dashboard，实时画面和屏幕按键都能操作托管游戏。完整流程和可重复的冒烟测试见 [Android / Waydroid 冒烟测试](docs/android-waydroid.md)。
 
 手机不想连电脑时，还有独立的安卓版：[lilyco-game-android](https://github.com/Lyco-team/lilyco-game-android) 把同一组 `engine/*.rb` 打进 mkxp-z 安卓端，游戏目录放到 `/sdcard/mkxp-z/<名字>` 后直接开玩，侧边抽屉里的 Trainer 提供和 WebUI 修改器一样的能力。APK 由 GitHub Actions 构建并用与 WebView 相同的发布密钥签名，见[发布页](https://github.com/Lyco-team/lilyco-game-android/releases)。
