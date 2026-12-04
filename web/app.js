@@ -38,13 +38,76 @@ function showState(state) {
 }
 
 async function refresh() {
-  try { showState(await api("status")); }
-  catch { showState(null); }
+  try { showObservation(await api("game/observe")); }
+  catch {
+    try { showState(await api("status")); showActions(null); }
+    catch { showState(null); showActions(null); }
+  }
+}
+
+function showObservation(observation) {
+  showState(observation?.state);
+  showActions(observation);
+}
+
+const directions = {up: "向上移动", down: "向下移动", left: "向左移动", right: "向右移动"};
+function showActions(observation) {
+  const root = byId("semantic-actions");
+  root.replaceChildren();
+  const dialogue = byId("dialogue");
+  dialogue.textContent = observation?.world?.message || "";
+  dialogue.hidden = !dialogue.textContent;
+  if (!observation) {
+    root.textContent = "启动游戏后显示当前可用操作";
+    return;
+  }
+  const available = new Set(observation.actions);
+  const activity = document.createElement("div");
+  activity.className = "actions";
+  const add = (text, action) => activity.append(listItem(text, () => run("game/act", action)));
+  if (available.has("advance_dialogue")) add("继续对话", {action:"advance_dialogue"});
+  if (available.has("open_menu")) add("打开菜单", {action:"open_menu"});
+  if (available.has("move")) {
+    for (const direction of observation.state.player?.allowed || []) add(directions[direction], {action:"move",direction});
+  }
+  if (available.has("interact")) {
+    add("交互", {action:"interact"});
+    for (const event of observation.world?.events || []) {
+      if (event.distance <= 1 && event.name) add(event.name, {action:"interact",event_id:event.id});
+    }
+  }
+  if (activity.childElementCount) root.append(activity);
+  for (const window of observation.windows) {
+    const group = document.createElement("div");
+    group.className = "actions";
+    group.setAttribute("aria-label", window.kind);
+    if (window.can_select) {
+      for (const option of window.options) {
+        const control = listItem(option.label, () => run("game/act", {action:"select",window:window.id,option:option.id}));
+        control.disabled = !option.enabled;
+        group.append(control);
+      }
+    }
+    if (window.can_cancel) group.append(listItem("返回", () => run("game/act", {action:"cancel",window:window.id})));
+    if (window.number) {
+      const field = document.createElement("input");
+      field.type = "number";
+      field.min = String(window.number.minimum);
+      field.max = String(window.number.maximum);
+      field.value = String(window.number.value);
+      field.setAttribute("aria-label", "数量");
+      group.append(field, listItem("设置数量", () => {
+        if (field.reportValidity()) void run("game/act", {action:"set_number",window:window.id,value:Number(field.value)});
+      }));
+    }
+    if (group.childElementCount) root.append(group);
+  }
+  if (!root.childElementCount) root.textContent = "等待游戏提供可执行操作";
 }
 
 const reasons = {
   step_limit: "达到步数上限", choice: "等待选择", blocked: "道路受阻",
-  unsupported_scene: "等待人工操作", input_error: "输入中止",
+  unsupported_scene: "等待选择操作", input_error: "输入中止", waiting_for_game: "等待场景更新",
 };
 
 async function history() {
@@ -53,7 +116,7 @@ async function history() {
   if (runs.length === 0) byId("history").textContent = "暂无记录";
   for (const run of runs.slice(0, 10)) {
     const item = document.createElement("li");
-    item.textContent = `${run.keys.length} 步 · ${reasons[run.reason] ?? run.reason} · ${run.end.scene}`;
+    item.textContent = `${run.actions?.length || run.keys.length} 步 · ${reasons[run.reason] ?? run.reason} · ${run.end.scene}`;
     byId("history").append(item);
   }
 }
@@ -61,16 +124,20 @@ async function history() {
 async function run(path, input) {
   if (activeTask) return;
   activeTask = true;
-  document.querySelectorAll("[data-panel=tasks] button").forEach(button => { button.disabled = true; });
+  document.querySelectorAll("[data-panel=tasks] button").forEach(button => { button.dataset.priorDisabled = String(button.disabled); button.disabled = true; });
   notify("任务正在执行");
   try {
     const result = await api(path, input);
     if (path === "play") {
       showState(result.end);
       await history();
-      notify(`${result.keys.length} 步 · ${reasons[result.reason] ?? result.reason}`);
+      notify(`${result.actions?.length || result.keys.length} 步 · ${reasons[result.reason] ?? result.reason}`);
+    } else if (path === "game/act") {
+      showObservation(result.observation);
+      notify(result.accepted ? "" : result.reason);
     } else {
       showState(path === "stop" ? null : result);
+      if (path === "stop") showActions(null);
       if (path === "capture") {
         const frame = document.createElement("img");
         frame.alt = "当前游戏画面";
@@ -84,7 +151,7 @@ async function run(path, input) {
     notify(error.message);
   } finally {
     activeTask = false;
-    document.querySelectorAll("[data-panel=tasks] button").forEach(button => { button.disabled = false; });
+    document.querySelectorAll("[data-panel=tasks] button").forEach(button => { if (button.dataset.priorDisabled !== undefined) { button.disabled = button.dataset.priorDisabled === "true"; delete button.dataset.priorDisabled; } });
   }
 }
 

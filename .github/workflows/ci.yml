@@ -13,3 +13,5 @@ jobs:
       - run: cargo clippy --locked --all-targets --features native
       - run: node --check web/app.js
       - run: ruby -c engine/bridge.rb
+      - run: ruby -c engine/semantic.rb
+      - run: ruby tests/semantic_test.rb

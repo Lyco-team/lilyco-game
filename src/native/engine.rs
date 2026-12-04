@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::model::{Key, Settings, Snapshot, Step};
 
 const HOOK: &str = include_str!("../../engine/bridge.rb");
+const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +49,7 @@ struct Reply {
     id: String,
     state: Snapshot,
     error: Option<String>,
+    value: Option<serde_json::Value>,
 }
 
 impl Engine {
@@ -152,10 +154,6 @@ impl Engine {
         self.send(input.key, frames)
     }
 
-    pub fn play_step(&self, key: Key) -> Result<Snapshot, Failure> {
-        self.send(key, self.0.limits.hold_frames)
-    }
-
     pub fn stop(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
         self.request("quit", 1)
@@ -188,11 +186,42 @@ impl Engine {
         self.request(key, frames)
     }
 
+    pub fn semantic<R: DeserializeOwned>(
+        &self,
+        key: &str,
+        payload: impl Serialize,
+    ) -> Result<R, Failure> {
+        let guard = self.lock()?;
+        self.semantic_locked(&guard, key, payload)
+    }
+
+    pub(super) fn semantic_locked<R: DeserializeOwned>(
+        &self,
+        _guard: &File,
+        key: &str,
+        payload: impl Serialize,
+    ) -> Result<R, Failure> {
+        if self.status()?.semantic_version < 2 {
+            return Err(Failure::Config(
+                "restart the managed game to load its semantic bridge",
+            ));
+        }
+        let result = self.exchange(json!({"key": key, "payload": payload}))?;
+        let value = result
+            .value
+            .ok_or(Failure::Config("expected a semantic bridge reply"))?;
+        Ok(serde_json::from_value(value)?)
+    }
+
     fn request(&self, key: impl Serialize, frames: u8) -> Result<Snapshot, Failure> {
         self.transmit(json!({"key": key, "frames": frames}))
     }
 
-    fn transmit(&self, mut command: serde_json::Value) -> Result<Snapshot, Failure> {
+    fn transmit(&self, command: serde_json::Value) -> Result<Snapshot, Failure> {
+        Ok(self.exchange(command)?.state)
+    }
+
+    fn exchange(&self, mut command: serde_json::Value) -> Result<Reply, Failure> {
         let before = self.status()?;
         let id = Uuid::new_v4().to_string();
         command["id"] = json!(&id);
@@ -208,7 +237,7 @@ impl Engine {
                     if let Some(error) = reply.error {
                         return Err(Failure::Game(error));
                     }
-                    return Ok(reply.state);
+                    return Ok(reply);
                 }
             }
             if !self.is_managed(before.pid) {
@@ -248,6 +277,8 @@ impl Engine {
         }
         let bridge = self.session().join("bridge.rb");
         fs::write(&bridge, HOOK)?;
+        let semantic = self.session().join("semantic.rb");
+        fs::write(&semantic, SEMANTIC)?;
         let preload = ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
             .map(|name| engine.join("scripts/preload").join(name));
         let rtp = fs::canonicalize(&self.0.game.rtp)?;
@@ -255,7 +286,7 @@ impl Engine {
             &self.session().join("mkxp.json"),
             &json!({
                 "gameFolder": game, "rgssVersion": 3, "renderer": 2, "RTP": [rtp],
-                "preloadScript": preload, "postloadScript": [bridge],
+                "preloadScript": preload, "postloadScript": [bridge, semantic],
                 "dataPathOrg": "Lilyco", "dataPathApp": "BlackSouls"
             }),
         )?;

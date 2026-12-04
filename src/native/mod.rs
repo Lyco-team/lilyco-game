@@ -2,6 +2,7 @@ mod data;
 mod engine;
 mod model;
 mod play;
+mod semantic;
 mod web;
 
 use std::{
@@ -39,6 +40,7 @@ impl SafetyPolicy for NativePolicy {
                     | "native-stop"
                     | "native-capture"
                     | "native-name"
+                    | "game-act"
             )
         {
             return GateDecision::Allow;
@@ -151,6 +153,7 @@ fn operations(
     database: PathBuf,
 ) -> Result<RapidApp, Box<dyn Error>> {
     let mut api = RapidApp::new();
+    add_semantic_actions(&mut api, engine.clone())?;
     add_actions(&mut api, engine, &database)?;
     let data = catalog.clone();
     api.get(
@@ -258,5 +261,59 @@ fn add_actions(api: &mut RapidApp, engine: Engine, database: &Path) -> Result<()
             blocking(move || engine.stop())
         },
     )?;
+    Ok(())
+}
+
+fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dyn Error>> {
+    let reader = engine.clone();
+    api.get(Operation::new("game-observe", "Read live scene, enabled actions, dialogue, nearby events, party and active menu or battle options"), "/api/game/observe", move || {
+        let reader = reader.clone();
+        blocking(move || semantic::observe(&reader))
+    })?;
+    let actor = engine.clone();
+    api.post_json(Operation::new("game-act", "Execute a semantic RGSS action; use game-observe to obtain current window IDs and option IDs"), "/api/game/act", move |input: semantic::Action| {
+        let actor = actor.clone();
+        blocking(move || semantic::act(&actor, input))
+    })?;
+    let pathfinder = engine.clone();
+    api.get_query(
+        Operation::new(
+            "game-route",
+            "Plan a route to a tile on the live map without moving the player",
+        ),
+        "/api/game/route",
+        move |input: semantic::Destination| {
+            let engine = pathfinder.clone();
+            blocking(move || semantic::route(&engine, input))
+        },
+    )?;
+    let flags = engine.clone();
+    api.get_query(
+        Operation::new(
+            "game-flags",
+            "Read game switches or variables with their editor labels",
+        ),
+        "/api/game/flags",
+        move |input: semantic::FlagQuery| {
+            let flags = flags.clone();
+            blocking(move || semantic::flags(&flags, input))
+        },
+    )?;
+    let events = engine.clone();
+    api.get_query(
+        Operation::new(
+            "game-event",
+            "Read RGSS event commands and branch conditions; omit event_id for the running event",
+        ),
+        "/api/game/event",
+        move |input: semantic::EventQuery| {
+            let events = events.clone();
+            blocking(move || semantic::event(&events, input))
+        },
+    )?;
+    api.get_query(Operation::new("game-engine-api", "Search the live RGSS method index, including custom game scripts; returns signatures and script locations"), "/api/game/engine-api", move |input: semantic::CatalogQuery| {
+        let engine = engine.clone();
+        blocking(move || semantic::catalog(&engine, input))
+    })?;
     Ok(())
 }

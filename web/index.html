@@ -45,14 +45,22 @@
           <button>确定名字</button>
         </form>
         <div id="live-frame" class="preview" hidden></div>
-        <div class="controls" aria-label="游戏输入">
+        <section aria-label="当前可执行的游戏操作">
+          <h3>游戏操作</h3>
+          <p class="hint" id="dialogue" hidden></p>
+          <div id="semantic-actions" class="semantic-actions">启动游戏后显示当前可用操作</div>
+        </section>
+        <details class="manual-controls">
+          <summary>手动按键</summary>
+          <div class="controls" aria-label="手动游戏输入">
           <button class="up" data-key="up" aria-label="向上">↑</button>
           <button class="left" data-key="left" aria-label="向左">←</button>
           <button class="down" data-key="down" aria-label="向下">↓</button>
           <button class="right" data-key="right" aria-label="向右">→</button>
           <button data-key="confirm">确定</button>
           <button data-key="cancel">返回</button>
-        </div>
+          </div>
+        </details>
       </article>
       <article class="card">
         <h2>自动探索</h2>

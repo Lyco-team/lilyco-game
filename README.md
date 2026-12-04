@@ -13,7 +13,28 @@ cargo install --path . --locked --features native
 lgame --native --dashboard
 ```
 
-打开 `http://127.0.0.1:8428`，在任务页启动原生游戏、输入方向键和确认键、抓取当前画面或执行有步数上限的自动探索。自动探索在需要选择或遇到需要人工操作的场景时停下，可以在网页里继续操作。出现命名界面时，任务页会提供名字输入框。数据库浏览器能查看物品、角色、技能、地图、事件等 Ruby Marshal 数据。记录可以分页，深层或大型字段提供受限预览。脚本表显示条目名和压缩大小。素材页可以搜索、预览本机图片、音频和视频。
+打开 `http://127.0.0.1:8428`，在任务页启动原生游戏、输入方向键和确认键、抓取当前画面或执行有步数上限的自动探索。自动探索调用原生移动、标题菜单和对话操作。在需要决定剧情选项或进入特殊界面时停下，等待 AI 通过工具选择或用户在网页继续。出现命名界面时，任务页会提供名字输入框。数据库浏览器能查看物品、角色、技能、地图、事件等 Ruby Marshal 数据。记录可以分页，深层或大型字段提供受限预览。脚本表显示条目名和压缩大小。素材页可以搜索、预览本机图片、音频和视频。
+
+### 让 AI 直接操作游戏
+
+连接 `lgame --native --mcp` 后，AI 先读取 `game-observe`，再用 `game-act` 执行当前可用操作。工具返回原生场景、对话、附近事件、队伍与敌人、库存、装备、技能和活动窗口内的选项。一个 AI 可以按窗口和选项 ID 操作标题、对话选项、普通菜单、物品、装备、商店、战斗以及存读档界面，也可以提交文本和走一格。战斗指令和目标通过游戏自己的活动窗口选取。向已有存档槽写入需要在选择时明确传入 `overwrite: true`。
+
+| MCP 工具 | HTTP 接口 | 用途 |
+| --- | --- | --- |
+| `game-observe` | GET `/api/game/observe` | 当前状态和可用动作 |
+| `game-act` | POST `/api/game/act` | 按语义执行动作 |
+| `game-route` | GET `/api/game/route?x=11&y=9` | 使用现行地图的通行规则规划路径 |
+| `game-flags` | GET `/api/game/flags?kind=variable` | 查看有编辑器名称的开关及变量 |
+| `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
+| `game-engine-api` | GET `/api/game/engine-api?search=Scene_Battle` | 搜索已加载的类和方法、参数、可见性及脚本位置 |
+
+动作示例
+
+```json
+{"action":"move","direction":"right"}
+```
+
+`game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。可执行动作由 `game-act` 的契约定义，走游戏原有的事件、菜单及战斗处理。金钱、库存、战斗状态和剧情变量通过观察接口读取。自定义脚本界面只在存在可识别的活动选择窗口时可操作。AI 可以根据索引和实际窗口判断缺少哪个领域动作。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 
 原生进程在 Linux 上运行。WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的 Linux 主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
 
@@ -32,7 +53,7 @@ lgame --native native-stop --input null
 
 ## 实现与验证
 
-- Rust 通过私有目录中的原子消息文件向 mkxp-z 发送按键。Ruby 扩展使用原游戏的 `Input` 和场景对象读取状态与投递操作。
+- Rust 通过私有目录中的原子消息文件向 mkxp-z 发送语义命令。Ruby 扩展调用原游戏的地图移动、事件、对话和窗口处理，并在 mkxp-z 内索引已加载的脚本方法。
 - 数据读取使用 [alox-48](https://github.com/Speak2Erase/alox-48) 解析 Ruby Marshal。资产预览读取选定游戏目录中的媒体文件。
 - 原生支持针对 Linux x86-64 构建。游戏和 mkxp-z 引擎分开安装。
 
@@ -40,5 +61,6 @@ lgame --native native-stop --input null
 cargo fmt --all -- --check
 cargo test --locked --features native
 ruby -c engine/bridge.rb
+ruby tests/semantic_test.rb
 node --check web/app.js
 ```

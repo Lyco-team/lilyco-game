@@ -10,12 +10,19 @@ module LilycoBlackSouls
   }.freeze
 
   def self.tick
-    @frame = (@frame || 0) + 1
-    advance
-    take_request unless @active
-    publish('state.json', snapshot) if @frame % 12 == 1
-  rescue SystemCallError, RuntimeError => error
-    warn("[lilyco] #{error.message}")
+    return if @inside_tick
+
+    begin
+      @inside_tick = true
+      @frame = (@frame || 0) + 1
+      advance
+      take_request unless @active
+      publish('state.json', snapshot) if @frame % 12 == 1
+    rescue SystemCallError, RuntimeError => error
+      warn("[lilyco] #{error.message}")
+    ensure
+      @inside_tick = false
+    end
   end
 
   def self.advance
@@ -38,6 +45,10 @@ module LilycoBlackSouls
     File.delete(path)
     return unless request['id'].is_a?(String)
 
+    if %w[observe act catalog flags route event].include?(request['key'])
+      handle_semantic(request)
+      return
+    end
     if request['key'] == 'quit'
       publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot })
       SceneManager.exit
@@ -59,6 +70,23 @@ module LilycoBlackSouls
 
     @active = request
     @remaining = request.fetch('frames')
+  end
+
+  def self.handle_semantic(request)
+    value = case request['key']
+    when 'observe' then Semantic.observation
+    when 'act' then Semantic.act(request.fetch('payload'))
+    when 'catalog' then Semantic.catalog(request.fetch('payload'))
+    when 'flags' then Semantic.flags(request.fetch('payload'))
+    when 'route' then Semantic.route(request.fetch('payload'))
+    when 'event' then { 'event' => Semantic.event_commands(request.fetch('payload')) }
+    end
+    state = snapshot
+    publish('state.json', state)
+    publish('reply.json', { 'id' => request.fetch('id'), 'state' => state, 'value' => value })
+  rescue StandardError => error
+    warn("[lilyco] semantic bridge: #{error.class}: #{error.message} at #{error.backtrace&.first}")
+    publish('reply.json', { 'id' => request.fetch('id'), 'state' => snapshot, 'error' => 'The semantic bridge could not read or act on this scene' })
   end
 
   def self.submit_name(text)
@@ -111,7 +139,7 @@ module LilycoBlackSouls
     name = scene ? scene.class.name : 'starting'
     limit = scene.instance_variable_get(:@max_char) if name == 'Scene_Name'
     {
-      'pid' => Process.pid, 'scene' => name, 'player' => (position if name == 'Scene_Map'),
+      'pid' => Process.pid, 'semantic_version' => 2, 'scene' => name, 'player' => (position if name == 'Scene_Map'),
       'ui' => { 'busy' => !!($game_message && $game_message.busy?),
                 'choice' => !!($game_message && $game_message.choice?),
                 'name_limit' => limit,
@@ -133,7 +161,7 @@ module LilycoBlackSouls
   def self.encode(value)
     case value
     when String
-      '"' + value.each_codepoint.map { |code|
+      '"' + value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).each_codepoint.map { |code|
         case code
         when 34, 92 then 92.chr + code.chr
         when 0..31 then 92.chr + 'u%04x' % code
@@ -141,6 +169,7 @@ module LilycoBlackSouls
         end
       }.join + '"'
     when Integer, TrueClass, FalseClass then value.to_s
+    when Float then value.finite? ? value.to_s : 'null'
     when NilClass then 'null'
     when Array then '[' + value.map { |item| encode(item) }.join(',') + ']'
     when Hash then '{' + value.map { |key, item| encode(key) + ':' + encode(item) }.join(',') + '}'

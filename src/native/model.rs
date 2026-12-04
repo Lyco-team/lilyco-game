@@ -78,6 +78,8 @@ pub struct SceneUi {
 #[derive(Debug, Clone, Deserialize, JsonSchema, Serialize)]
 pub struct Snapshot {
     pub pid: u32,
+    #[serde(default)]
+    pub semantic_version: u8,
     pub scene: String,
     pub player: Option<Position>,
     pub ui: SceneUi,
@@ -87,7 +89,10 @@ pub struct Snapshot {
 pub struct Report {
     pub start: Snapshot,
     pub end: Snapshot,
+    #[serde(default)]
     pub keys: Vec<Key>,
+    #[serde(default)]
+    pub actions: Vec<super::semantic::Action>,
     pub reason: StopReason,
 }
 
@@ -99,4 +104,5 @@ pub enum StopReason {
     Blocked,
     UnsupportedScene,
     InputError,
+    WaitingForGame,
 }

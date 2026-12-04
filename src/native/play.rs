@@ -1,9 +1,18 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 use super::{
     engine::{Engine, Failure},
-    model::{Key, Play, Report, Snapshot, StopReason},
+    model::{Key, Play, Report, StopReason},
+    semantic::{Action, ActionResult, Direction, Observation},
 };
+
+type Visits = HashMap<(u32, i32, i32), u32>;
 
 pub fn run(engine: &Engine, database: &Path, input: Play) -> Result<Report, Failure> {
     if !(1..=engine.max_steps()).contains(&input.steps) {
@@ -11,66 +20,119 @@ pub fn run(engine: &Engine, database: &Path, input: Play) -> Result<Report, Fail
             "steps exceeds the configured autoplay budget",
         ));
     }
-    let _guard = engine.lock()?;
-    let start = engine.status()?;
+    let guard = engine.lock()?;
+    let mut observation: Observation = engine.semantic_locked(&guard, "observe", ())?;
+    let start = observation.state.clone();
     let mut report = Report {
         start: start.clone(),
         end: start,
         keys: Vec::new(),
+        actions: Vec::new(),
         reason: StopReason::StepLimit,
     };
-    let mut visited = HashMap::new();
+    let mut visited = Visits::new();
     for _ in 0..input.steps {
-        let key = match choose(&report.end, &mut visited) {
-            Ok(key) => key,
+        let action = match choose_when_ready(engine, &guard, &mut observation, &mut visited)? {
+            Ok(action) => action,
             Err(reason) => {
                 report.reason = reason;
                 break;
             }
         };
-        report.keys.push(key);
-        match engine.play_step(key) {
-            Ok(state) => report.end = state,
-            Err(error) => {
-                eprintln!("[lgame] input stopped: {error}");
-                report.reason = StopReason::InputError;
-                break;
-            }
+        report.actions.push(action.clone());
+        let result: ActionResult = engine.semantic_locked(&guard, "act", action)?;
+        observation = result.observation;
+        if !result.accepted {
+            report.reason = StopReason::InputError;
+            break;
         }
     }
+    report.end = observation.state;
     store(database, &report)?;
     Ok(report)
 }
 
-fn choose(
-    state: &Snapshot,
-    visited: &mut HashMap<(u32, i32, i32), u32>,
-) -> Result<Key, StopReason> {
-    if state.ui.choice {
+fn choose_when_ready(
+    engine: &Engine,
+    guard: &File,
+    observation: &mut Observation,
+    visited: &mut Visits,
+) -> Result<Result<Action, StopReason>, Failure> {
+    let deadline = Instant::now() + Duration::from_millis(2_000);
+    loop {
+        let choice = choose(observation, visited);
+        if !matches!(choice, Err(StopReason::WaitingForGame)) || Instant::now() >= deadline {
+            return Ok(choice);
+        }
+        thread::sleep(Duration::from_millis(100));
+        *observation = engine.semantic_locked(guard, "observe", ())?;
+    }
+}
+
+fn choose(observation: &Observation, visited: &mut Visits) -> Result<Action, StopReason> {
+    if observation.state.ui.choice {
         return Err(StopReason::Choice);
     }
-    if state.ui.busy || state.scene == "Scene_Title" {
-        return Ok(Key::Confirm);
-    }
-    let pos = state.player.as_ref().ok_or(StopReason::UnsupportedScene)?;
-    *visited.entry((pos.map_id, pos.x, pos.y)).or_default() += 1;
-    pos.allowed
+    if observation
+        .actions
         .iter()
-        .copied()
-        .min_by_key(|key| {
-            let (dx, dy) = match key {
-                Key::Up => (0, -1),
-                Key::Down => (0, 1),
-                Key::Left => (-1, 0),
-                Key::Right => (1, 0),
-                _ => (0, 0),
-            };
+        .any(|action| action == "advance_dialogue")
+    {
+        return Ok(Action::AdvanceDialogue);
+    }
+    if observation.state.scene == "Scene_Title" {
+        let title = observation
+            .windows
+            .iter()
+            .find(|window| window.kind == "Window_TitleCommand");
+        let option = title.and_then(|window| {
+            window
+                .options
+                .iter()
+                .find(|entry| entry.enabled && entry.code.as_deref() == Some("new_game"))
+        });
+        return title
+            .zip(option)
+            .map(|(window, option)| Action::Select {
+                window: window.id.clone(),
+                option: option.id.clone(),
+                overwrite: false,
+            })
+            .ok_or(StopReason::WaitingForGame);
+    }
+    let position = observation
+        .state
+        .player
+        .as_ref()
+        .ok_or(StopReason::UnsupportedScene)?;
+    if !observation.actions.iter().any(|action| action == "move") {
+        return Err(StopReason::WaitingForGame);
+    }
+    *visited
+        .entry((position.map_id, position.x, position.y))
+        .or_default() += 1;
+    position
+        .allowed
+        .iter()
+        .filter_map(map_direction)
+        .min_by_key(|(_, dx, dy)| {
             visited
-                .get(&(pos.map_id, pos.x + dx, pos.y + dy))
+                .get(&(position.map_id, position.x + dx, position.y + dy))
                 .copied()
                 .unwrap_or(0)
         })
+        .map(|(direction, _, _)| Action::Move { direction })
         .ok_or(StopReason::Blocked)
+}
+
+fn map_direction(key: &Key) -> Option<(Direction, i32, i32)> {
+    match key {
+        Key::Up => Some((Direction::Up, 0, -1)),
+        Key::Down => Some((Direction::Down, 0, 1)),
+        Key::Left => Some((Direction::Left, -1, 0)),
+        Key::Right => Some((Direction::Right, 1, 0)),
+        Key::Confirm | Key::Cancel => None,
+    }
 }
 
 fn connect(path: &Path) -> Result<rusqlite::Connection, Failure> {
