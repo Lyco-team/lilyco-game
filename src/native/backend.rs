@@ -110,34 +110,50 @@ impl Backend {
                 resources: None,
             });
         }
-        if configured.is_file() {
-            return Ok(Self {
-                kind: Kind::External,
-                executable: configured.clone(),
-                name: None,
-                resources: None,
-            });
-        }
-        if let Some(executable) = find(&configured, candidate_names())? {
+        // A path to the executable itself is the common case in a config file,
+        // and it can still be mkxp-z: the distribution around it is what
+        // decides, not whether the path happens to name a folder.
+        let (candidate, base) = if configured.is_file() {
+            let base = configured
+                .parent()
+                .ok_or(Failure::Config("engine executable path"))?
+                .to_path_buf();
+            (Some(configured.clone()), base)
+        } else {
+            (find(&configured, candidate_names())?, configured.clone())
+        };
+        if let Some(executable) = candidate {
             let mut signature = [0; 4];
             File::open(&executable)?.read_exact(&mut signature)?;
-            if !platform::native_signature(signature) {
-                return Err(Failure::Config(
-                    "mkxp-z executable format does not match the host",
-                ));
-            }
-            let resources = [configured.clone(), configured.join("../Resources")]
+            let resources = [base.clone(), base.join("../Resources")]
                 .into_iter()
-                .find(|path| path.join("scripts/preload").is_dir() && path.join("stdlib").is_dir())
-                .ok_or(Failure::Config(
-                    "mkxp-z scripts/preload and stdlib are required",
-                ))?;
-            return Ok(Self {
-                kind: Kind::MkxpZ,
-                executable,
-                name: None,
-                resources: Some(resources),
-            });
+                .find(|path| path.join("scripts/preload").is_dir() && path.join("stdlib").is_dir());
+            if let Some(resources) = resources {
+                if !platform::native_signature(signature) {
+                    return Err(Failure::Config(
+                        "mkxp-z executable format does not match the host",
+                    ));
+                }
+                return Ok(Self {
+                    kind: Kind::MkxpZ,
+                    executable,
+                    name: None,
+                    resources: Some(resources),
+                });
+            }
+            if configured.is_file() {
+                // Nothing around it looks like a distribution, so it is just a
+                // program the config pointed at.
+                return Ok(Self {
+                    kind: Kind::External,
+                    executable,
+                    name: None,
+                    resources: None,
+                });
+            }
+            return Err(Failure::Config(
+                "mkxp-z scripts/preload and stdlib are required",
+            ));
         }
         if let Some(executable) = find(&configured, easyrpg_names())? {
             return Ok(Self {
@@ -331,7 +347,7 @@ fn copy_binary(source: &Path, target: &Path) -> Result<(), Failure> {
 mod tests {
     use std::fs;
 
-    use super::{Kind, Manifest};
+    use super::{candidate_names, Backend, Kind, Manifest};
 
     #[test]
     fn reads_a_manifest() {
@@ -346,6 +362,32 @@ mod tests {
         assert_eq!(manifest.executable, "player");
         assert_eq!(manifest.kind, Kind::External);
         assert!(!manifest.kind.bridged());
+    }
+
+    #[test]
+    fn recognises_mkxp_z_from_its_executable_path() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().join("mkxp-z");
+        fs::create_dir_all(root.join("scripts/preload")).unwrap();
+        fs::create_dir_all(root.join("stdlib")).unwrap();
+        let executable = root.join(&candidate_names()[0]);
+        let mut bytes = vec![0u8; 4];
+        bytes.copy_from_slice(if cfg!(windows) {
+            b"MZ\0\0"
+        } else if cfg!(target_os = "macos") {
+            b"\xcf\xfa\xed\xfe"
+        } else {
+            b"\x7fELF"
+        });
+        fs::write(&executable, &bytes).unwrap();
+
+        let backend = Backend::discover(&executable).unwrap();
+        assert_eq!(backend.kind, Kind::MkxpZ);
+        assert!(backend.bridged());
+        assert_eq!(
+            backend.resources.as_deref(),
+            Some(fs::canonicalize(&root).unwrap().as_path())
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     backend::{Backend, Prepared},
-    model::{Key, RgssRuntime, Settings, Snapshot, Step},
+    model::{Key, RgssRuntime, SceneUi, Settings, Snapshot, Step},
     package, platform,
 };
 use crate::rgss::Version;
@@ -37,14 +37,11 @@ pub enum Failure {
     Busy,
     #[error("Invalid setting: {0}")]
     Config(&'static str),
+    /// The engine has no Ruby bridge, so this call has no one to answer it.
+    #[error("This engine has no Lilyco bridge")]
+    Bridgeless,
     #[error("Game rejected the operation: {0}")]
     Game(String),
-    /// The engine started but this build cannot drive it, with the reason why.
-    #[error("{0}")]
-    Engine(String),
-    /// A bridgeless engine was stopped, so there is no snapshot to answer with.
-    #[error("The engine has no bridge; its process was stopped")]
-    Stopped,
     #[error("Native engine timed out. See {0}")]
     Timeout(PathBuf),
     #[error("The native engine exited before it answered. See {0}")]
@@ -190,13 +187,19 @@ impl Engine {
     }
 
     pub fn status(&self) -> Result<Snapshot, Failure> {
-        let state: Snapshot =
-            read_json(&self.session().join("state.json")).map_err(|error| match error {
-                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-                    Failure::NotRunning
-                }
-                error => error,
-            })?;
+        let state: Snapshot = match read_json(&self.session().join("state.json")) {
+            Ok(state) => state,
+            // Nothing writes `state.json` without the Ruby bridge, so a running
+            // bridgeless engine is only visible through the pid it recorded. A
+            // bridged engine that has not written it yet is still starting, and
+            // answering with a stand-in snapshot would look like a loaded game.
+            Err(Failure::Io(error))
+                if error.kind() == io::ErrorKind::NotFound && !self.bridged()? =>
+            {
+                return self.external_status();
+            }
+            Err(error) => return Err(error),
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -234,6 +237,9 @@ impl Engine {
 
     pub fn stop(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
+        if !self.backend()?.bridged() {
+            return self.terminate();
+        }
         match self.request("quit", 1) {
             Err(Failure::NotRunning) => self.terminate(),
             result => result,
@@ -261,11 +267,49 @@ impl Engine {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        Err(Failure::Stopped)
+        self.external_snapshot(pid)
+    }
+
+    /// The only thing known about an engine without a bridge: it is running,
+    /// under this pid, and it is this backend.
+    fn external_status(&self) -> Result<Snapshot, Failure> {
+        let pid: u32 =
+            read_json(&self.session().join("pid.json")).map_err(|error| match error {
+                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Failure::NotRunning
+                }
+                error => error,
+            })?;
+        if !self.is_managed(pid) {
+            return Err(Failure::NotRunning);
+        }
+        self.external_snapshot(pid)
+    }
+
+    fn external_snapshot(&self, pid: u32) -> Result<Snapshot, Failure> {
+        let label = self.backend()?.label().to_string();
+        Ok(Snapshot {
+            pid,
+            semantic_version: 0,
+            // A scene name would be a guess: nothing in a bridgeless engine
+            // reports one. Say what is actually known instead.
+            scene: format!("{label} (no bridge)"),
+            player: None,
+            ui: SceneUi {
+                busy: false,
+                choice: false,
+                time_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_millis() as u64,
+                name_limit: None,
+            },
+        })
     }
 
     pub fn capture(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
+        self.require_bridge()?;
         self.request("capture", 1)
     }
 
@@ -277,7 +321,13 @@ impl Engine {
             ));
         }
         let _guard = self.lock()?;
+        self.require_bridge()?;
         self.transmit(json!({"key": "name", "text": name}))
+    }
+
+    /// Whether the configured engine carries the Ruby bridge.
+    fn bridged(&self) -> Result<bool, Failure> {
+        Ok(self.backend()?.bridged())
     }
 
     fn is_managed(&self, pid: u32) -> bool {
@@ -295,7 +345,21 @@ impl Engine {
     }
 
     fn send(&self, key: Key, frames: u8) -> Result<Snapshot, Failure> {
+        self.require_bridge()?;
         self.request(key, frames)
+    }
+
+    /// Refuses a bridged-only call on an engine that cannot answer it, before
+    /// anything is written to the session.
+    ///
+    /// Waiting for a reply that no one will write would burn `input_timeout_ms`
+    /// and report a timeout, which says nothing about the real cause.
+    fn require_bridge(&self) -> Result<(), Failure> {
+        if self.backend()?.bridged() {
+            Ok(())
+        } else {
+            Err(Failure::Bridgeless)
+        }
     }
 
     pub fn semantic<R: DeserializeOwned>(
@@ -313,6 +377,7 @@ impl Engine {
         key: &str,
         payload: impl Serialize,
     ) -> Result<R, Failure> {
+        self.require_bridge()?;
         if self.status()?.semantic_version < 3 {
             return Err(Failure::Config(
                 "restart the managed game to load its semantic bridge",
@@ -473,16 +538,20 @@ impl Engine {
         }
         if !prepared.bridged {
             // Nothing writes `state.json` without the Ruby bridge, so waiting for
-            // it would only end in a timeout that hides the real reason.
+            // it would only end in a timeout that hides the real reason. Give the
+            // process a moment to fail loudly, then report it as running: it is.
             thread::sleep(Duration::from_millis(600));
+            let pid = child.id();
             return match child.try_wait()? {
                 Some(_) => Err(Failure::Exited(log_path)),
-                None => Err(Failure::Engine(format!(
-                    "{} started but has no Lilyco bridge, so it cannot be driven over the API; \
-                     it is running in its own window (pid {})",
-                    prepared.executable.display(),
-                    child.id()
-                ))),
+                None => {
+                    // Nobody else will reap it: the pid file only records the
+                    // number, so the child has to be waited on from here.
+                    thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    self.external_snapshot(pid)
+                }
             };
         }
         let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);

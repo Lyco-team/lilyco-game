@@ -191,19 +191,14 @@ async fn blocking<T: Send + 'static>(
                 Failure::Timeout(_) => ("session", "Native engine timed out"),
                 Failure::Exited(_) => ("session", "Native engine exited"),
                 Failure::Config(reason) => ("input", reason),
+                Failure::Bridgeless => (
+                    "engine",
+                    "This engine has no Lilyco bridge, so the game cannot be driven over the API",
+                ),
                 Failure::Game(reason) if reason == "The name is too long for this game" => {
                     ("name", "The name is too long for the current game screen")
                 }
                 Failure::Game(_) => ("input", "The game rejected that input"),
-                // The detail (which engine, which pid) is already on stderr above.
-                Failure::Engine(_) => (
-                    "engine",
-                    "That engine has no Lilyco bridge, so it cannot be driven over the API",
-                ),
-                Failure::Stopped => (
-                    "session",
-                    "The engine has no bridge; its process was stopped",
-                ),
                 _ => ("local", "Local game operation failed. Check the lgame log"),
             };
             Err(ApiError::Invalid(FieldError { field, reason }))

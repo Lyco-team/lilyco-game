@@ -49,7 +49,7 @@ lgame --native --dashboard
 {"action":"move","direction":"right"}
 ```
 
-`game-runtime` 同时报出是谁在跑这个游戏：`backend` 是引擎名字，`bridged` 说明它是否带 Ruby 桥。mkxp-z 带桥，场景、语义动作、修改器与画廊都靠它；EasyRPG Player 或任何 `lgame-engine.json` 声明的外部引擎不带桥，游戏照样启动和停止，但接口没有可对话的一方，`launch` 会直接说明原因而不是等到超时。引擎的识别顺序、清单格式和各后端的能力见[引擎后端](docs/runtime.md#引擎后端)。
+`game-runtime` 同时报出是谁在跑这个游戏：`backend` 是引擎名字，`bridged` 说明它是否带 Ruby 桥。mkxp-z 带桥，场景、语义动作、修改器与画廊都靠它；EasyRPG Player 或任何 `lgame-engine.json` 声明的外部引擎不带桥：`launch` 会正常返回进程号并把 `scene` 写成 `EasyRPG Player (no bridge)`，`stop` 照样能结束它，但 `step`、语义动作与修改器会立刻说明缺桥，而不是等到超时。引擎的识别顺序、清单格式和各后端的能力见[引擎后端](docs/runtime.md#引擎后端)。
 
 `game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 

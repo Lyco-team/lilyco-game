@@ -46,7 +46,11 @@ mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接不依赖它：`engine
 | EasyRPG Player | RGSS1、RGSS2 | 无 | 不可用，启动会说明原因 |
 | external | 由引擎自己决定 | 无 | 不可用，启动会说明原因 |
 
-没有桥的引擎照样能被启动、被停止，只是没有可对话的一方：`POST /api/launch` 启动进程后返回 `field: "engine"`，说明该引擎无法通过接口驱动；`POST /api/stop` 用会话记录的 pid 发送 `SIGTERM`（40 次 50 ms 轮询后升级到 `SIGKILL`），然后回报 `field: "session"`。`GET /api/game/runtime` 的 `bridged` 字段就是给客户端看的：为 `false` 时 WebUI 的「引擎」页会直接说明哪些能力缺席，而不是让请求超时。
+没有桥的引擎照样能被启动、被停止，只是没有可对话的一方。`POST /api/launch` 正常返回快照：`pid` 是真实进程，`scene` 是 `EasyRPG Player (no bridge)` 这样的说明而不是猜出来的场景名，`semantic_version` 为 `0`。之后任何需要桥的调用（`step`、`capture`、`name`、语义动作、修改器、画廊）立即返回 `field: "engine"` 与「This engine has no Lilyco bridge」，不会先等满 `input_timeout_ms` 再说超时。
+
+`POST /api/stop` 对无桥引擎直接用会话记录的 pid 发 `SIGTERM`（40 次 50 ms 轮询后升级到 `SIGKILL`），再回报一次停止前的快照；`GET /api/status` 随后返回「Start the native game first」。`GET /api/game/runtime` 的 `bridged` 字段就是给客户端看的：为 `false` 时 WebUI 的「引擎」页会直接说明哪些能力缺席。
+
+`game.engine` 写成可执行文件路径时，仍然按它所在的目录判断：`mkxp-z.linux.x86_64` 旁边的 `stdlib/` 与 `scripts/preload/` 会让它被认成 mkxp-z 而不是「未知外部程序」。
 
 EasyRPG 只认 RGSS1 和 RGSS2，遇到 VX Ace 的 `Scripts.rvdata2` 会在准备阶段就拒绝，并提示改用 mkxp-z。
 
