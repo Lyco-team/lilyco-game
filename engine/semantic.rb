@@ -281,7 +281,10 @@ module LilycoBlackSouls
       commands = window.instance_variable_get(:@list)
       command = commands[index] if commands.is_a?(Array)
       if command.is_a?(Hash)
-        return [command[:symbol]&.to_s, command[:name].to_s, command.fetch(:enabled, true), nil]
+        name = command[:name]
+        name = name.first if name.is_a?(Array) && name.first.is_a?(String)
+        id = command[:ext] if command[:ext].is_a?(Integer) && command[:ext] >= 0
+        return [command[:symbol]&.to_s, name.to_s, command.fetch(:enabled, true), id]
       end
       item = list_item(window, index)
       if item && item.respond_to?(:name)
@@ -336,9 +339,7 @@ module LilycoBlackSouls
         { 'minimum' => 1, 'maximum' => window.instance_variable_get(:@max),
           'value' => window.instance_variable_get(:@number) }
       elsif numeric_prompt?(window)
-        digits = window.instance_variable_get(:@digits_max)
-        { 'minimum' => 0, 'maximum' => (10 ** digits) - 1,
-          'value' => window.instance_variable_get(:@number) } if digits
+        prompt_quantity(window)
       end
     end
 

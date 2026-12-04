@@ -201,6 +201,19 @@ module LilycoBlackSouls
       defined?(Window_NumberInput) && window.is_a?(Window_NumberInput)
     end
 
+    def number_limit(window, field)
+      klass = window.class
+      klass.class_variable_get(field) if klass.class_variable_defined?(field)
+    end
+
+    def prompt_quantity(window)
+      digits = window.instance_variable_get(:@digits_max)
+      return unless digits
+      { 'minimum' => number_limit(window, :@@min) || 0,
+        'maximum' => number_limit(window, :@@max) || (10 ** digits) - 1,
+        'value' => window.instance_variable_get(:@number) }
+    end
+
     def modal_widget?(window)
       storage_window?(window) || window.class.name == 'Window_B_Confirm'
     end
@@ -282,4 +295,17 @@ if Scene_Battle.method_defined?(:btn_pressed)
     end
   end
   Scene_Battle.prepend(LilycoBattleTiming)
+end
+
+if defined?(Window_NumberInput) && Window_NumberInput.respond_to?(:set_range)
+  module LilycoNumberPrompt
+    def start
+      # The optional range patch expects its class variables to have been initialized.
+      unless Window_NumberInput.class_variable_defined?(:@@min) && Window_NumberInput.class_variable_defined?(:@@max)
+        Window_NumberInput.set_range(0, 10 ** $game_message.num_input_digits_max - 1)
+      end
+      super
+    end
+  end
+  Window_NumberInput.prepend(LilycoNumberPrompt)
 end
