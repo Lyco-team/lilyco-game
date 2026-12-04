@@ -21,6 +21,9 @@ pub enum Action {
     Move {
         direction: Direction,
     },
+    HoldMove {
+        direction: Option<Direction>,
+    },
     Interact {
         event_id: Option<u32>,
     },

@@ -21,6 +21,7 @@ use super::{
 const HOOK: &str = include_str!("../../engine/bridge.rb");
 const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
 const SCENE_CONTROLS: &str = include_str!("../../engine/scene_controls.rb");
+const LIVE_HOOK: &str = include_str!("../../engine/live.rb");
 const LEASE: &str = include_str!("../../engine/lease.rb");
 const POLL: Duration = Duration::from_millis(40);
 
@@ -297,6 +298,8 @@ impl Engine {
         fs::write(&semantic, SEMANTIC)?;
         let controls = self.session().join("scene_controls.rb");
         fs::write(&controls, SCENE_CONTROLS)?;
+        let live = self.session().join("live.rb");
+        fs::write(&live, LIVE_HOOK)?;
         let mut preload = vec![lease];
         preload.extend(
             ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
@@ -308,7 +311,7 @@ impl Engine {
             .iter()
             .map(|path| platform::runtime_path(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let postload = [bridge, semantic, controls]
+        let postload = [bridge, semantic, controls, live]
             .iter()
             .map(|path| platform::runtime_path(path))
             .collect::<Result<Vec<_>, _>>()?;
@@ -327,6 +330,8 @@ impl Engine {
             "reply.json",
             "pid.json",
             "frame.png",
+            "live-state.json",
+            super::live::FRAME,
         ] {
             match fs::remove_file(self.session().join(name)) {
                 Ok(()) => {}

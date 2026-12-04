@@ -60,8 +60,8 @@ h3 { font-size: 1rem; margin: 1.25rem 0 .55rem; }
 .records button, .assets button { text-align: start; width: 100%; overflow-wrap: anywhere; }
 .history { padding-left: 1.3rem; color: var(--muted); }
 pre { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; font: .875rem/1.6 ui-monospace, monospace; }
-.preview img, .preview video, .preview audio { display: block; max-width: 100%; }
-.preview img { image-rendering: pixelated; background: #181616; border: 1px solid var(--border); border-radius: .35rem; }
+.preview img, .preview canvas, .preview video, .preview audio { display: block; max-width: 100%; }
+.preview img, .preview canvas { image-rendering: pixelated; background: #181616; border: 1px solid var(--border); border-radius: .35rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media(max-width: 760px) { .workspace { grid-template-columns: minmax(0, 1fr); } .heading { margin-top: 1.6rem; } }
 .semantic-actions { color: var(--muted); min-height: 2rem; }

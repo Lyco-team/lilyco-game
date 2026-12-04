@@ -34,6 +34,7 @@ module LilycoBlackSouls
         result.concat(%w[move interact])
         result << 'open_menu' unless $game_system.menu_disabled
       end
+      result << 'hold_move' if map_input_ready?(scene)
       result << 'advance_dialogue' if dialogue_ready?
       result << 'select' if active.any? { |_key, window| accepts_ok?(window) }
       result << 'cancel' if active.any? { |_key, window| accepts_cancel?(window) }
@@ -49,6 +50,7 @@ module LilycoBlackSouls
       scene = SceneManager.scene
       error = case action.fetch('action')
       when 'move' then move(scene, action['direction'])
+      when 'hold_move' then LilycoBlackSouls.hold_move(scene, action['direction'])
       when 'interact' then interact(scene, action['event_id'])
       when 'open_menu' then open_menu(scene)
       when 'advance_dialogue' then advance_dialogue
@@ -68,8 +70,11 @@ module LilycoBlackSouls
     end
 
     def map_ready?(scene)
+      map_input_ready?(scene) && !$game_player.moving? && $game_player.movable?
+    end
+
+    def map_input_ready?(scene)
       scene.is_a?(Scene_Map) && $game_player && $game_map &&
-        !$game_player.moving? && $game_player.movable? &&
         !$game_map.interpreter.running? && !($game_message && $game_message.busy?)
     end
 

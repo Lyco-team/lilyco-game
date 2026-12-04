@@ -19,6 +19,7 @@ module LilycoBlackSouls
     advance
     take_request unless @active
     publish('state.json', snapshot) if frame % 12 == 1
+    Live.update if defined?(Live)
   rescue SystemCallError, RuntimeError => error
     warn("[lilyco] #{error.message}")
   end
@@ -145,7 +146,26 @@ module LilycoBlackSouls
   end
 
   def self.direction
-    @active && DIRECTIONS[@active.fetch('key')]
+    return DIRECTIONS[@active.fetch('key')] if @active
+    return unless @held_move
+    scene, direction, expires = @held_move
+    if !scene.equal?(SceneManager.scene) || !Semantic.map_input_ready?(scene) ||
+        Process.clock_gettime(Process::CLOCK_MONOTONIC) >= expires
+      @held_move = nil
+      return
+    end
+    direction
+  end
+
+  def self.hold_move(scene, key)
+    if key.nil?
+      @held_move = nil
+      return nil
+    end
+    direction = DIRECTIONS[key]
+    return 'The player cannot move right now' unless direction && Semantic.map_input_ready?(scene)
+    @held_move = [scene, direction, Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.8]
+    nil
   end
 
   def self.pressed?(button, mode)
@@ -173,7 +193,7 @@ module LilycoBlackSouls
     name = scene ? scene.class.name : 'starting'
     limit = scene.instance_variable_get(:@max_char) if name == 'Scene_Name'
     {
-      'pid' => Process.pid, 'semantic_version' => 3, 'scene' => name, 'player' => (position if scene.is_a?(Scene_Map)),
+      'pid' => Process.pid, 'semantic_version' => 4, 'scene' => name, 'player' => (position if scene.is_a?(Scene_Map)),
       'ui' => { 'busy' => !!($game_message && $game_message.busy?),
                 'choice' => !!($game_message && $game_message.choice?),
                 'name_limit' => limit,
