@@ -2,19 +2,45 @@
 
 用同一份 Lilyco CLI、MCP 和 Rapid HTTP 契约加载用户本机的 RPG Maker 游戏：RPG Maker XP（RGSS1）、VX（RGSS2）和 VX Ace（RGSS3）。这个方案复用 mkxp-z 的 RGSS 运行时、Ruby、渲染和音频，以及 Lilyco 已经接通的场景操作。mkxp-z 作为独立安装的进程启动，其二进制和游戏文件留在本机。[mkxp-z](https://github.com/mkxp-z/mkxp-z)
 
-调研也比较了 EasyRPG。它支持 RPG Maker 2000 和 2003，那两个版本不使用 RGSS，所以选用覆盖 RGSS1/2/3 的 mkxp-z 桌面构建。Web、CLI 和 MCP 共用同一个游戏进程，手机浏览器可以充当客户端。浏览器内直接执行 RGSS 仍是另一项运行时工作。[EasyRPG Player](https://github.com/EasyRPG/Player) · [mkxp-z 构建](https://github.com/mkxp-z/mkxp-z/actions)
+引擎是可替换的，见下面[引擎后端](#引擎后端)。默认的 mkxp-z 覆盖 RGSS1/2/3 且带 Ruby 桥，所以场景、语义动作、修改器与画廊都只在它上面完整可用。Web、CLI 和 MCP 共用同一个游戏进程，手机浏览器可以充当客户端。浏览器内直接执行 RGSS 仍是另一项运行时工作。[mkxp-z 构建](https://github.com/mkxp-z/mkxp-z/actions)
 
 ## 本机安装
 
 - `game.source` 指向有 `Game.ini` 的本机游戏目录。支持已解包的游戏以及含一份归档（`Game.rgssad`、`Game.rgss2a` 或 `Game.rgss3a`）的安装。归档解到私有会话目录，散装文件优先。
 - 版本由脚本表自动识别：`Data/Scripts.rxdata` 是 RGSS1，`Scripts.rvdata` 是 RGSS2，`Scripts.rvdata2` 是 RGSS3。`game-runtime` 与 `GET /api/game/runtime` 返回识别结果和对应的数据、归档扩展名。
-- `game.engine` 指向适用于当前系统的 mkxp-z 独立发行目录，或其中的可执行文件。保留 `stdlib/`、`scripts/preload/` 及随附动态库。在 macOS 上使用 standalone 构建。
+- `game.engine` 指向引擎发行目录、其中的可执行文件，或任何带 `lgame-engine.json` 的目录。mkxp-z 目录要保留 `stdlib/`、`scripts/preload/` 及随附动态库，macOS 上使用 standalone 构建。
 - `game.rtp` 指向本机 RTP。Windows 下的 TOML 路径可以写作 `'C:\Games\RPGVXAce'`。
 - Linux 与 macOS 的会话目录用 `0700`。Windows 建议将它放在当前用户的 `LOCALAPPDATA` 下。
 
 运行时把可执行文件放到会话目录，使 mkxp-z 能在其默认工作目录找到本次 `mkxp.json`。`mkxp.json` 的 `rgssVersion` 取自识别到的版本，`1`、`2`、`3` 分别对应 XP、VX、VX Ace。
 
 mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接不依赖它：`engine/bootstrap.rb` 从 `preloadScript` 载入，在游戏第一次调用 `Input.update`（脚本表已加载完）时再载入 `compat.rb`、`bridge.rb`、`semantic.rb`、`scene_controls.rb` 和 `live.rb`。依赖游戏自定义类的钩子逐帧重试，缺少哪个类只让对应钩子待定。桥接通过会话锁确认运行进程，用同一套 JSON 协议执行动作。已有会话升级后可以继续读取，重新启动后加载新桥接。
+
+## 引擎后端
+
+`src/native/backend.rs` 决定谁来跑这个游戏。它按顺序尝试：
+
+1. `lgame-engine.json`：目录自己声明引擎，其它引擎由此接入而不必改代码。
+2. mkxp-z：目录里有 `mkxp-z.<arch>`、`mkxp-z.universal` 或 `mkxp-z`，且可执行文件签名匹配本机、`stdlib/` 与 `scripts/preload/` 都在。
+3. EasyRPG Player：目录里有 `easyrpg-player`、`EasyRPG` 或 `easyrpg`。
+
+`lgame-engine.json` 只有三个字段：
+
+```json
+{"name": "My Engine", "executable": "player", "kind": "external"}
+```
+
+`kind` 取 `mkxp-z`、`easy-rpg` 或 `external`。`name` 会出现在 `GET /api/game/runtime` 的 `backend` 字段里。
+
+| 后端 | 支持版本 | Ruby 桥 | 场景 / 语义 / 修改器 |
+| --- | --- | --- | --- |
+| mkxp-z | RGSS1、RGSS2、RGSS3 | 有 | 全部可用 |
+| EasyRPG Player | RGSS1、RGSS2 | 无 | 不可用，启动会说明原因 |
+| external | 由引擎自己决定 | 无 | 不可用，启动会说明原因 |
+
+没有桥的引擎照样能被启动、被停止，只是没有可对话的一方：`POST /api/launch` 启动进程后返回 `field: "engine"`，说明该引擎无法通过接口驱动；`POST /api/stop` 用会话记录的 pid 发送 `SIGTERM`（40 次 50 ms 轮询后升级到 `SIGKILL`），然后回报 `field: "session"`。`GET /api/game/runtime` 的 `bridged` 字段就是给客户端看的：为 `false` 时 WebUI 的「引擎」页会直接说明哪些能力缺席，而不是让请求超时。
+
+EasyRPG 只认 RGSS1 和 RGSS2，遇到 VX Ace 的 `Scripts.rvdata2` 会在准备阶段就拒绝，并提示改用 mkxp-z。
 
 ## 导出游戏数据和接口
 

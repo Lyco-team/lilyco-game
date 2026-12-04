@@ -38,7 +38,7 @@ lgame --native --dashboard
 | `game-flags` | GET `/api/game/flags?kind=variable` | 查看有编辑器名称的开关及变量 |
 | `game-event` | GET `/api/game/event` | 查看执行中的事件及分支条件，或按 `event_id` 查看地图事件的当前页 |
 | `game-engine-api` | GET `/api/game/engine-api?search=Scene_Battle` | 搜索已加载的类和方法、参数、可见性及脚本位置 |
-| `game-runtime` | GET `/api/game/runtime` | 本机游戏的 RGSS 版本与脚本、数据、归档文件名 |
+| `game-runtime` | GET `/api/game/runtime` | 本机游戏的引擎后端、RGSS 版本与脚本、数据、归档文件名 |
 | `game-trainer` | POST `/api/game/trainer` | 改动运行中的游戏：开关、变量、金钱、物品、角色、传送、公共事件、回想解锁、Ruby 与存档 |
 | `game-trainer-report` | GET `/api/game/trainer` | 回想房间、回想开关、队伍状态与最近一次 Ruby 结果 |
 | `game-gallery` | GET `/api/game/gallery` | 回想画廊：每个回想条目的门控开关、CG 图片与配乐时间线 |
@@ -48,6 +48,8 @@ lgame --native --dashboard
 ```json
 {"action":"move","direction":"right"}
 ```
+
+`game-runtime` 同时报出是谁在跑这个游戏：`backend` 是引擎名字，`bridged` 说明它是否带 Ruby 桥。mkxp-z 带桥，场景、语义动作、修改器与画廊都靠它；EasyRPG Player 或任何 `lgame-engine.json` 声明的外部引擎不带桥，游戏照样启动和停止，但接口没有可对话的一方，`launch` 会直接说明原因而不是等到超时。引擎的识别顺序、清单格式和各后端的能力见[引擎后端](docs/runtime.md#引擎后端)。
 
 `game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 

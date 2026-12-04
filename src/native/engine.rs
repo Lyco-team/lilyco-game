@@ -13,9 +13,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
+    backend::{Backend, Prepared},
     model::{Key, RgssRuntime, Settings, Snapshot, Step},
-    package,
-    platform::{self, Runtime},
+    package, platform,
 };
 use crate::rgss::Version;
 
@@ -39,6 +39,12 @@ pub enum Failure {
     Config(&'static str),
     #[error("Game rejected the operation: {0}")]
     Game(String),
+    /// The engine started but this build cannot drive it, with the reason why.
+    #[error("{0}")]
+    Engine(String),
+    /// A bridgeless engine was stopped, so there is no snapshot to answer with.
+    #[error("The engine has no bridge; its process was stopped")]
+    Stopped,
     #[error("Native engine timed out. See {0}")]
     Timeout(PathBuf),
     #[error("The native engine exited before it answered. See {0}")]
@@ -135,14 +141,22 @@ impl Engine {
     /// from it, detected from its script table.
     pub fn runtime(&self) -> Result<RgssRuntime, Failure> {
         let version = self.version()?;
+        let backend = self.backend()?;
         Ok(RgssRuntime {
             version: version.number(),
             engine: version.label().to_string(),
+            backend: backend.label().to_string(),
+            bridged: backend.bridged(),
             library: version.engine_library().to_string(),
             scripts: version.scripts().to_string(),
             data_extension: version.data_extension().to_string(),
             archive_extension: version.archive_extension().to_string(),
         })
+    }
+
+    /// The engine distribution that will run this game.
+    pub fn backend(&self) -> Result<Backend, Failure> {
+        Backend::discover(&self.0.game.engine)
     }
 
     pub fn version(&self) -> Result<Version, Failure> {
@@ -205,8 +219,8 @@ impl Engine {
                 return Err(Failure::Timeout(self.session().join("engine.log")));
             }
         }
-        let executable = self.prepare()?;
-        self.spawn(&executable)
+        let prepared = self.prepare()?;
+        self.spawn(&prepared)
     }
 
     pub fn step(&self, input: Step) -> Result<Snapshot, Failure> {
@@ -220,7 +234,34 @@ impl Engine {
 
     pub fn stop(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
-        self.request("quit", 1)
+        match self.request("quit", 1) {
+            Err(Failure::NotRunning) => self.terminate(),
+            result => result,
+        }
+    }
+
+    /// Ends an engine that has no bridge to ask politely.
+    ///
+    /// Backends without Ruby never write `state.json`, so `quit` cannot reach
+    /// them; the pid recorded at launch is the only handle left.
+    fn terminate(&self) -> Result<Snapshot, Failure> {
+        let pid: u32 =
+            read_json(&self.session().join("pid.json")).map_err(|error| match error {
+                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Failure::NotRunning
+                }
+                error => error,
+            })?;
+        if !self.is_managed(pid) {
+            return Err(Failure::NotRunning);
+        }
+        platform::terminate(pid)?;
+        match fs::remove_file(self.session().join("pid.json")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        Err(Failure::Stopped)
     }
 
     pub fn capture(&self) -> Result<Snapshot, Failure> {
@@ -325,22 +366,12 @@ impl Engine {
         Err(Failure::Timeout(self.session().join("engine.log")))
     }
 
-    fn prepare(&self) -> Result<PathBuf, Failure> {
+    fn prepare(&self) -> Result<Prepared, Failure> {
         let source = fs::canonicalize(&self.0.game.source)?;
-        let runtime = Runtime::discover(&self.0.game.engine)?;
+        let backend = Backend::discover(&self.0.game.engine)?;
         let game = self.session().join("game");
         let version = package::prepare(&source, &game)?;
-        for name in ["stdlib", "scripts"] {
-            let destination = self.session().join(name);
-            if !destination.exists() {
-                let stage = tempfile::Builder::new()
-                    .prefix(".runtime-")
-                    .tempdir_in(self.session())?;
-                let tree = stage.path().join(name);
-                package::copy_tree(&runtime.resources.join(name), &tree)?;
-                fs::rename(tree, destination)?;
-            }
-        }
+        backend.validate(version)?;
         for (name, body) in [
             ("lease.rb", LEASE),
             ("compat.rb", COMPAT),
@@ -353,30 +384,8 @@ impl Engine {
         ] {
             fs::write(self.session().join(name), body)?;
         }
-        // mkxp-z runs `postloadScript` for RGSS3 only, so the bridge is injected
-        // from the preload side on every version: `bootstrap.rb` loads it on the
-        // game's first `Input.update`, once the script table is in place.
-        let mut preload = vec![self.session().join("lease.rb")];
-        preload.extend(
-            ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
-                .map(|name| runtime.resources.join("scripts/preload").join(name)),
-        );
-        preload.push(self.session().join("bootstrap.rb"));
         let rtp = fs::canonicalize(&self.0.game.rtp)?;
-        let app = self.data_path_app()?;
-        let preload = preload
-            .iter()
-            .map(|path| platform::runtime_path(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        write_json(
-            &self.session().join("mkxp.json"),
-            &json!({
-                "gameFolder": platform::runtime_path(&game)?, "rgssVersion": version.number(),
-                "renderer": 2, "RTP": [platform::runtime_path(&rtp)?],
-                "preloadScript": preload,
-                "dataPathOrg": "Lilyco", "dataPathApp": app
-            }),
-        )?;
+        backend.configure(self.session(), &game, version, &rtp, &self.data_path_app()?)?;
         for name in [
             "state.json",
             "request.json",
@@ -392,7 +401,11 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        runtime.install(self.session())
+        let executable = backend.install(self.session())?;
+        Ok(Prepared {
+            executable,
+            bridged: backend.bridged(),
+        })
     }
 
     /// Stable per-game folder name under the mkxp-z save root.
@@ -440,12 +453,12 @@ impl Engine {
         }
     }
 
-    fn spawn(&self, executable: &Path) -> Result<Snapshot, Failure> {
+    fn spawn(&self, prepared: &Prepared) -> Result<Snapshot, Failure> {
         let log_path = self.session().join("engine.log");
         let log = File::create(&log_path)?;
         let game_data = self.session().join("xdg-data");
         fs::create_dir_all(&game_data)?;
-        let mut child = Command::new(executable)
+        let mut child = Command::new(&prepared.executable)
             .current_dir(self.session())
             .env("LILYCO_GAME_SESSION", self.session())
             .env("XDG_DATA_HOME", game_data)
@@ -457,6 +470,20 @@ impl Engine {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
+        }
+        if !prepared.bridged {
+            // Nothing writes `state.json` without the Ruby bridge, so waiting for
+            // it would only end in a timeout that hides the real reason.
+            thread::sleep(Duration::from_millis(600));
+            return match child.try_wait()? {
+                Some(_) => Err(Failure::Exited(log_path)),
+                None => Err(Failure::Engine(format!(
+                    "{} started but has no Lilyco bridge, so it cannot be driven over the API; \
+                     it is running in its own window (pid {})",
+                    prepared.executable.display(),
+                    child.id()
+                ))),
+            };
         }
         let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);
         while Instant::now() < deadline {

@@ -30,7 +30,13 @@ pub fn prepare(source: &Path, target: &Path) -> Result<Version, Failure> {
     if !cfg!(windows) && !source.join("fonts").is_dir() {
         copy_tree(&source.join("Fonts"), &stage.path().join("Fonts"))?;
     }
-    fs::copy(source.join("Game.ini"), stage.path().join("Game.ini"))?;
+    let ini = source.join("Game.ini");
+    if !ini.is_file() {
+        return Err(Failure::Config(
+            "Game.ini is required: it names the game's script table and title",
+        ));
+    }
+    fs::copy(&ini, stage.path().join("Game.ini"))?;
     if let Some(archive) = archive(source)? {
         unpack(&archive, stage.path())?;
     }

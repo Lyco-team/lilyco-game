@@ -1270,7 +1270,25 @@ function previewAsset(item) {
 }
 
 /* ---------- engine ---------- */
-const engineState = {query: "", offset: null};
+const engineState = {query: "", offset: null, runtime: null};
+const BRIDGE_NOTE = "该引擎没有 Ruby 桥：游戏能跑、能看画面，但场景、语义动作与修改器接口都没有可对话的一方。";
+const BRIDGE_LIVE = "桥接脚本由引擎在首个 Input.update 时载入，状态、场景与修改器接口都走它。";
+async function loadRuntime() {
+  try {
+    engineState.runtime = await api("game/runtime");
+  } catch (error) {
+    byId("engine-backend-note").textContent = error.message;
+    return;
+  }
+  const r = engineState.runtime;
+  byId("engine-backend").textContent = r.backend || "—";
+  byId("engine-rgss").textContent = r.engine || "—";
+  byId("engine-bridged").textContent = r.bridged ? "有 · 语义 / 修改器可用" : "无";
+  byId("engine-files").textContent = `${r.scripts || "—"} · ${r.archive_extension || "—"}`;
+  byId("engine-stats").dataset.state = r.bridged ? "ok" : "bad";
+  byId("engine-backend-note").textContent = r.bridged ? BRIDGE_LIVE : BRIDGE_NOTE;
+}
+
 function paramText([kind, name]) {
   const n = name ?? "";
   return {req: n, opt: `${n}=…`, rest: `*${n}`, keyreq: `${n}:`, key: `${n}: …`, keyrest: `**${n}`, block: `&${n}`, nokey: "**nil"}[kind] ?? `${kind} ${n}`;
@@ -1372,6 +1390,7 @@ function showView(view) {
     if (!byId("flags").dataset.loaded) loadFlags(0);
   }
   if (view === "trainer") loadTrainer();
+  if (view === "engine") loadRuntime().catch(error => toast(error.message, "bad"));
   if (view === "gallery") loadGallery().catch(error => toast(error.message, "bad"));
   updateLivePreview();
   if (initialized.has(view)) return;

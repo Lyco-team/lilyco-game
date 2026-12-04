@@ -186,7 +186,8 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .eval-result[data-state="bad"] { border-color: color-mix(in srgb, var(--bad) 55%, transparent); color: var(--bad); }
 .eval-result[data-state="ok"] { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 #trainer-eval-form textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: .85rem; }
-#trainer-stats[data-state="bad"] { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+#trainer-stats[data-state="bad"],
+#engine-stats[data-state="bad"] { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 
 /* frame */
 .frame-card, .pad-card { background: var(--panel-solid); backdrop-filter: none; animation: none; }

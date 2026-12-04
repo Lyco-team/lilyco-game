@@ -433,6 +433,16 @@
       <!-- 引擎 -->
       <section class="view" data-panel="engine" hidden>
         <article class="card">
+          <div class="card-head"><div><h2>引擎后端</h2><p class="sub"><code>GET /api/game/runtime</code> · 谁在跑这个游戏，以及它是否带 Ruby 桥</p></div></div>
+          <dl class="stats" id="engine-stats">
+            <div class="stat"><dt>引擎</dt><dd id="engine-backend">—</dd></div>
+            <div class="stat"><dt>RGSS</dt><dd id="engine-rgss">—</dd></div>
+            <div class="stat"><dt>Ruby 桥</dt><dd id="engine-bridged">—</dd></div>
+            <div class="stat"><dt>脚本 / 归档</dt><dd id="engine-files">—</dd></div>
+          </dl>
+          <p class="meta" id="engine-backend-note"></p>
+        </article>
+        <article class="card">
           <div class="card-head"><div><h2>引擎方法索引</h2><p class="sub"><code>GET /api/game/engine-api</code> · 正在运行的 RGSS 类、方法、参数与脚本位置</p></div></div>
           <form id="engine-search" class="search-bar">
             <svg><use href="#i-search"/></svg>

@@ -91,6 +91,12 @@ pub struct Snapshot {
 pub struct RgssRuntime {
     pub version: u8,
     pub engine: String,
+    /// The engine distribution driving the game: `mkxp-z`, `EasyRPG Player`, or
+    /// whatever an `lgame-engine.json` calls itself.
+    pub backend: String,
+    /// Whether that engine carries the Ruby bridge. Without it the game runs but
+    /// the scene, semantic and trainer APIs have nothing to talk to.
+    pub bridged: bool,
     pub library: String,
     pub scripts: String,
     pub data_extension: String,

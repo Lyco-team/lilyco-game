@@ -1,7 +1,8 @@
 use std::{
     fs::{self, DirBuilder, OpenOptions},
-    io::{self, Read},
-    path::{Path, PathBuf},
+    io,
+    path::Path,
+    process::Command,
 };
 
 use super::engine::Failure;
@@ -62,100 +63,7 @@ pub fn runtime_path(path: &Path) -> Result<String, Failure> {
     Ok(text.to_owned())
 }
 
-pub struct Runtime {
-    pub executable: PathBuf,
-    pub resources: PathBuf,
-}
-
-impl Runtime {
-    pub fn discover(path: &Path) -> Result<Self, Failure> {
-        let configured = fs::canonicalize(path)?;
-        let executable = if configured.is_file() {
-            configured.clone()
-        } else {
-            candidate_names()
-                .into_iter()
-                .map(|name| configured.join(name))
-                .find(|path| path.is_file())
-                .ok_or(Failure::Config(
-                    "mkxp-z executable not found in its distribution",
-                ))?
-        };
-        let mut signature = [0; 4];
-        fs::File::open(&executable)?.read_exact(&mut signature)?;
-        if !native_signature(signature) {
-            return Err(Failure::Config(
-                "mkxp-z executable format does not match the host",
-            ));
-        }
-        let root = executable
-            .parent()
-            .ok_or(Failure::Config("mkxp-z directory"))?;
-        let resources = [root.to_path_buf(), root.join("../Resources"), configured]
-            .into_iter()
-            .find(|path| path.join("scripts/preload").is_dir() && path.join("stdlib").is_dir())
-            .ok_or(Failure::Config(
-                "mkxp-z scripts/preload and stdlib are required",
-            ))?;
-        Ok(Self {
-            executable,
-            resources,
-        })
-    }
-
-    pub fn install(&self, session: &Path) -> Result<PathBuf, Failure> {
-        let name = format!("mkxp-z{}", std::env::consts::EXE_SUFFIX);
-        let executable = session.join(name);
-        let parent = self
-            .executable
-            .parent()
-            .ok_or(Failure::Config("mkxp-z directory"))?;
-        for entry in fs::read_dir(parent)? {
-            let entry = entry?;
-            let filename = entry.file_name();
-            let path = entry.path();
-            let is_library = path.extension().is_some_and(|ext| {
-                (cfg!(windows) && ext.eq_ignore_ascii_case("dll"))
-                    || (cfg!(target_os = "macos") && ext == "dylib")
-            });
-            if is_library && entry.file_type()?.is_file() {
-                copy_binary(&path, &session.join(filename))?;
-            }
-        }
-        copy_binary(&self.executable, &executable)?;
-        Ok(executable)
-    }
-}
-
-fn copy_binary(source: &Path, target: &Path) -> io::Result<()> {
-    let dir = target
-        .parent()
-        .ok_or_else(|| io::Error::other("missing runtime directory"))?;
-    let stage = tempfile::Builder::new()
-        .prefix(".binary-")
-        .tempdir_in(dir)?;
-    let binary = stage.path().join("binary");
-    fs::copy(source, &binary)?;
-    fs::rename(binary, target)
-}
-
-fn candidate_names() -> Vec<String> {
-    let arch = std::env::consts::ARCH;
-    if cfg!(windows) {
-        return vec![
-            format!("mkxp-z.{arch}.exe"),
-            "mkxp-z.exe".into(),
-            "mkxp-z.x64.exe".into(),
-        ];
-    }
-    vec![
-        format!("mkxp-z.{arch}"),
-        "mkxp-z.universal".into(),
-        "mkxp-z".into(),
-    ]
-}
-
-fn native_signature(bytes: [u8; 4]) -> bool {
+pub fn native_signature(bytes: [u8; 4]) -> bool {
     if cfg!(windows) {
         bytes.starts_with(b"MZ")
     } else if cfg!(target_os = "macos") {
@@ -168,17 +76,70 @@ fn native_signature(bytes: [u8; 4]) -> bool {
     }
 }
 
+/// Whether `pid` is an engine this session installed, whatever engine that is.
+///
+/// The lock file is the primary signal; this is the fallback for a session left
+/// behind by a build that did not hold one. Both checks are needed: a native
+/// executable lives in the session directory, while an interpreted engine (a
+/// shell script, a launcher) has its interpreter elsewhere but always runs with
+/// the session as its working directory, because that is how it is spawned.
 pub fn legacy_process(session: &Path, pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        fs::read_link(format!("/proc/{pid}/exe"))
+        let session = match fs::canonicalize(session) {
+            Ok(session) => session,
+            Err(_) => return false,
+        };
+        let executable = fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
-            .zip(fs::canonicalize(session.join("mkxp-z")).ok())
-            .is_some_and(|(actual, expected)| actual == expected)
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let working = fs::read_link(format!("/proc/{pid}/cwd")).ok();
+        executable.as_deref() == Some(session.as_path())
+            || working.as_deref() == Some(session.as_path())
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (session, pid);
         false
     }
+}
+
+/// Asks a process to exit, escalating to a kill if it ignores the request.
+///
+/// Only backends without a bridge reach this: everything the Ruby bridge drives
+/// is asked to quit over `request.json` first, which lets the game save and shut
+/// its own window down.
+pub fn terminate(pid: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let signal = |flag: &str| Command::new("kill").arg(flag).arg(pid.to_string()).status();
+        if !signal("-TERM")?.success() {
+            return Err(io::Error::other(format!("could not signal pid {pid}")));
+        }
+        for _ in 0..40 {
+            if !alive(pid) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        signal("-KILL")?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Err(io::Error::other(
+            "terminating a bridgeless engine needs a Unix host",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // A zombie still answers `kill -0`, so ask the kernel for its state instead.
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit(')').next().map(str::to_owned))
+        .and_then(|rest| rest.split_whitespace().next().map(str::to_owned))
+        .is_some_and(|state| state != "Z")
 }

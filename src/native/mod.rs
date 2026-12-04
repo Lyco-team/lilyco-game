@@ -1,3 +1,4 @@
+mod backend;
 mod data;
 mod dump;
 mod engine;
@@ -194,6 +195,15 @@ async fn blocking<T: Send + 'static>(
                     ("name", "The name is too long for the current game screen")
                 }
                 Failure::Game(_) => ("input", "The game rejected that input"),
+                // The detail (which engine, which pid) is already on stderr above.
+                Failure::Engine(_) => (
+                    "engine",
+                    "That engine has no Lilyco bridge, so it cannot be driven over the API",
+                ),
+                Failure::Stopped => (
+                    "session",
+                    "The engine has no bridge; its process was stopped",
+                ),
                 _ => ("local", "Local game operation failed. Check the lgame log"),
             };
             Err(ApiError::Invalid(FieldError { field, reason }))
