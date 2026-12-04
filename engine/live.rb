@@ -23,7 +23,13 @@ module LilycoGame
       @next_frame = now + 1
     end
 
+    # A reader signals interest either by holding an exclusive flock on the
+    # lock file (the desktop server does that) or by leaving a plain marker
+    # file behind (Android has no shared lock family with the game process, so
+    # its in-app server drops a marker instead).
     def requested?(name)
+      marker = File.join(ROOT, name.sub(/\.lock\z/, '.on'))
+      return true if File.exist?(marker)
       path = File.join(ROOT, name)
       return false unless File.exist?(path)
       File.open(path, File::RDWR) { |file| !file.flock(File::LOCK_EX | File::LOCK_NB) }

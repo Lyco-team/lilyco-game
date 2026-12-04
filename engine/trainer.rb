@@ -221,6 +221,188 @@ module LilycoGame
       nil
     end
 
+    # ---- recollection gallery ----------------------------------------------
+
+    # Command codes a recollection uses to build its scene. RGSS keeps them
+    # identical across XP, VX and VX Ace, so one reader covers all three.
+    SHOW_PICTURE = 231
+    ERASE_PICTURE = 235
+    PLAY_BGM = 241
+    PLAY_BGS = 245
+    PLAY_SE = 250
+    FRAME_RATE = 60.0
+    MINIMUM_HOLD = 1.2
+    SE_LIMIT = 8
+    MEDIA_EXTENSIONS = %w[png jpg jpeg bmp ogg mp3 wav mid midi].freeze
+
+    # Lists the recollection entries of a gallery map together with the scene
+    # each one plays: the pictures in order, the audio around them and how long
+    # every picture stays on screen. The dashboard turns that into a CG gallery
+    # that behaves like the recollection room instead of a flat file list.
+    def gallery(query)
+      map_id = query['map_id']&.to_i || recall_maps.first&.fetch('id', nil)
+      return { 'map_id' => nil, 'map_name' => nil, 'entries' => [] } unless map_id
+
+      map = load_map(map_id)
+      return { 'map_id' => map_id, 'map_name' => map_info_name(map_id), 'entries' => [] } unless map
+
+      common = load_common_events
+      entries = map.events.values.flat_map do |event|
+        event.pages.filter_map do |page|
+          switch = page_switch(page)
+          next unless switch
+
+          calls = page.list.select { |command| command.code == CALL_COMMON_EVENT }
+                           .map { |command| command.parameters[0].to_i }
+          next if calls.empty?
+
+          gallery_entry(event, page, switch, calls, common)
+        end
+      end
+      {
+        'map_id' => map_id,
+        'map_name' => map_info_name(map_id),
+        'entries' => entries.sort_by { |entry| [entry['switch'], entry['event_id']] }
+      }
+    end
+
+    def gallery_entry(event, page, switch, calls, common)
+      prompt = page.list.select { |command| command.code == 401 }
+                        .map { |command| command.parameters[0].to_s }
+                        .join
+                        .strip
+      timeline = gallery_timeline(calls.flat_map { |id| common[id] || [] })
+      name = event.name.to_s.strip
+      {
+        'switch' => switch,
+        'event_id' => event.id,
+        'common_events' => calls,
+        'title' => name.empty? ? first_line(prompt) : name,
+        'prompt' => prompt,
+        'unlocked' => $game_switches[switch] ? true : false,
+        'pictures' => gallery_pictures(timeline),
+        'audio' => gallery_audio(timeline),
+        'timeline' => timeline
+      }
+    end
+
+    def first_line(text)
+      line = text.to_s.split(/\R/).first.to_s.strip
+      line.empty? ? '未命名回想' : line
+    end
+
+    # Walks the commands the way the interpreter does: a show-picture opens a
+    # frame, an erase closes it, and the frame lasts as many commands as the
+    # scene spends before the next change, counted at 60 commands per second.
+    def gallery_timeline(commands)
+      frames = []
+      bgm = nil
+      bgs = nil
+      current = nil
+      pending = []
+      spent = 0
+
+      flush = lambda do
+        return unless current
+
+        current['hold'] = spent.to_f / FRAME_RATE
+        frames << current
+      end
+
+      commands.each do |command|
+        spent += 1
+        case command.code
+        when PLAY_BGM then bgm = gallery_sound('Audio/BGM', command.parameters[0])
+        when PLAY_BGS then bgs = gallery_sound('Audio/BGS', command.parameters[0])
+        when PLAY_SE
+          sound = gallery_sound('Audio/SE', command.parameters[0])
+          pending << sound if sound
+        when SHOW_PICTURE
+          flush.call
+          spent = 0
+          name = command.parameters[1].to_s
+          current = {
+            'name' => name,
+            'path' => media_path('Graphics/Pictures', name),
+            'hold' => 0.0,
+            'bgm' => bgm,
+            'bgs' => bgs,
+            'se' => pending.shift(SE_LIMIT)
+          }
+        when ERASE_PICTURE
+          flush.call
+          spent = 0
+          current = nil
+        end
+      end
+      flush.call
+      frames.each { |frame| frame['hold'] = MINIMUM_HOLD if frame['hold'] < MINIMUM_HOLD }
+      frames
+    end
+
+    def gallery_pictures(timeline)
+      timeline.filter_map do |frame|
+        next unless frame['path']
+
+        { 'name' => frame['name'], 'path' => frame['path'] }
+      end.uniq { |picture| picture['name'] }
+    end
+
+    def gallery_audio(timeline)
+      bgm = timeline.filter_map { |frame| frame['bgm'] }.uniq { |sound| sound['name'] }
+      bgs = timeline.filter_map { |frame| frame['bgs'] }.uniq { |sound| sound['name'] }
+      se = timeline.flat_map { |frame| frame['se'] }.uniq { |sound| sound['name'] }
+      {
+        'bgm' => bgm,
+        'bgs' => bgs,
+        'se' => se,
+        'frames' => timeline.length,
+        'scored' => !(bgm.empty? && bgs.empty? && se.empty?),
+        'pictures' => timeline.count { |frame| frame['path'] }
+      }
+    end
+
+    def gallery_sound(directory, audio)
+      name = audio.respond_to?(:name) ? audio.name.to_s : audio.to_s
+      return nil if name.strip.empty?
+
+      { 'name' => name, 'path' => media_path(directory, name) }
+    end
+
+    # Resolves a resource name to the file the game actually ships: RGSS names
+    # carry no extension, so the extension has to be probed.
+    def media_path(directory, name)
+      return nil if name.to_s.strip.empty?
+
+      extensions = name.to_s.include?('.') ? [''] : MEDIA_EXTENSIONS
+      extensions.each do |extension|
+        candidate = extension.empty? ? "#{directory}/#{name}" : "#{directory}/#{name}.#{extension}"
+        return candidate if File.file?(candidate)
+      end
+      nil
+    end
+
+    def load_common_events
+      MAP_EXTENSIONS.each do |extension|
+        path = "Data/CommonEvents.#{extension}"
+        next unless File.file?(path)
+
+        list = load_data(path)
+        return list.each_with_object({}) do |event, index|
+          index[event.id] = event.list if event
+        end
+      end
+      {}
+    end
+
+    def map_info_name(map_id)
+      infos = $data_mapinfos
+      return nil unless infos
+
+      info = infos[map_id]
+      info && info.name.to_s
+    end
+
     # ---- debugging ---------------------------------------------------------
 
     # Runs arbitrary Ruby inside the game process and keeps the value for the
@@ -312,8 +494,23 @@ module LilycoGame
       text.length > OUTPUT_LIMIT ? "#{text[0, OUTPUT_LIMIT]}…" : text
     end
 
+    # The stock debug scene paints every switch into a single bitmap, one row
+    # per entry. A long game (BLACK SOULS has 1520 switches) asks the GPU for a
+    # 36480 px tall texture, which phones reject with "Texture dimensions
+    # [456, 36480] exceed hardware capabilities" and then block the whole game
+    # behind a modal error. Refuse up front instead of crashing the engine.
+    DEBUG_ROW_HEIGHT = 24
+    DEBUG_TEXTURE_LIMIT = 4096
+
     def open_debug
       raise ArgumentError, 'this game has no debug scene' unless Object.const_defined?(:Scene_Debug)
+
+      height = switch_total * DEBUG_ROW_HEIGHT
+      if height > DEBUG_TEXTURE_LIMIT
+        raise ArgumentError, format(
+          'this game draws all %d switches in one %d px image, which this GPU cannot hold; ' \
+          'use the flags API or the trainer switches form instead', switch_total, height)
+      end
 
       LilycoCompat.goto(Scene_Debug)
       nil

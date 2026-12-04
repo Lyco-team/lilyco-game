@@ -32,6 +32,7 @@
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></symbol>
     <symbol id="i-event" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6c0 4.5 6 12 6 12s6-7.5 6-12a6 6 0 0 0-6-6Z"/><circle cx="12" cy="9" r="2"/></symbol>
     <symbol id="i-scene" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+    <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
   </svg>
 
   <div class="app">
@@ -46,6 +47,7 @@
         <button class="nav-item" data-view="world" role="tab" aria-selected="false"><svg><use href="#i-world"/></svg><span>世界</span></button>
         <button class="nav-item" data-view="data" role="tab" aria-selected="false"><svg><use href="#i-data"/></svg><span>数据库</span></button>
         <button class="nav-item" data-view="assets" role="tab" aria-selected="false"><svg><use href="#i-assets"/></svg><span>素材</span></button>
+        <button class="nav-item" data-view="gallery" role="tab" aria-selected="false"><svg><use href="#i-gallery"/></svg><span>回想</span></button>
         <button class="nav-item" data-view="trainer" role="tab" aria-selected="false"><svg><use href="#i-trainer"/></svg><span>修改器</span></button>
         <button class="nav-item" data-view="engine" role="tab" aria-selected="false"><svg><use href="#i-engine"/></svg><span>引擎</span></button>
         <button class="nav-item" data-view="api" role="tab" aria-selected="false"><svg><use href="#i-api"/></svg><span>API</span></button>
@@ -261,6 +263,29 @@
         </div>
       </section>
 
+      <!-- 回想画廊 -->
+      <section class="view" data-panel="gallery" hidden>
+        <div class="grid two">
+          <article class="card span-2">
+            <div class="card-head">
+              <div><h2><svg class="h-ico"><use href="#i-gallery"/></svg>回想画廊</h2><p class="sub"><code>GET /api/game/gallery</code> · 回想房间里每个开关门控的条目与它播放的 CG</p></div>
+              <div class="btn-row">
+                <button class="btn" id="gallery-unlock">解锁全部回想</button>
+                <button class="icon-btn" id="gallery-refresh" aria-label="刷新回想画廊"><svg><use href="#i-refresh"/></svg></button>
+              </div>
+            </div>
+            <dl class="stats">
+              <div class="stat"><dt>回想房间</dt><dd id="gallery-room">—</dd></div>
+              <div class="stat"><dt>条目</dt><dd id="gallery-count">—</dd></div>
+              <div class="stat"><dt>已解锁</dt><dd id="gallery-unlocked">—</dd></div>
+              <div class="stat"><dt>CG 图片</dt><dd id="gallery-pictures">—</dd></div>
+            </dl>
+            <div class="inv-head"><span class="meta" id="gallery-meta"></span><input type="search" id="gallery-filter" placeholder="筛选条目名称" aria-label="筛选回想条目"></div>
+            <div id="gallery" class="gallery-grid"><div class="empty">游戏运行后加载</div></div>
+          </article>
+        </div>
+      </section>
+
       <!-- 修改器 -->
       <section class="view" data-panel="trainer" hidden>
         <div class="grid two">
@@ -445,6 +470,26 @@
       </section>
     </div>
   </div>
+
+  <dialog id="gallery-dialog" class="dialog gallery-dialog">
+    <div class="dialog-head">
+      <strong id="gallery-title"></strong>
+      <button class="icon-btn" id="gallery-close" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="dialog-body gallery-stage" id="gallery-stage"></div>
+    <div class="gallery-audio">
+      <button class="btn small" id="gallery-sound" type="button" aria-pressed="true">原声 开</button>
+      <button class="btn small" id="gallery-play" type="button" aria-pressed="false">自动播放</button>
+      <span class="meta" id="gallery-track">—</span>
+    </div>
+    <div class="gallery-thumbs" id="gallery-thumbs"></div>
+    <div class="dialog-foot gallery-foot">
+      <button class="btn small" id="gallery-prev" type="button">上一张</button>
+      <span class="meta" id="gallery-pager"></span>
+      <button class="btn small" id="gallery-next" type="button">下一张</button>
+      <a class="btn small" id="gallery-open" target="_blank" rel="noopener">新窗口打开</a>
+    </div>
+  </dialog>
 
   <dialog id="asset-dialog" class="dialog">
     <div class="dialog-head">

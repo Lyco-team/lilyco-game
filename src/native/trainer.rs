@@ -111,6 +111,72 @@ pub struct RecallMap {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GalleryQuery {
+    pub map_id: Option<u32>,
+}
+
+/// One recollection entry of a gallery map, together with the pictures its
+/// common event shows. The dashboard turns this into a CG grid; the picture
+/// path is the media path the browser can load, and stays absent when the game
+/// references a picture file that is not installed.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Gallery {
+    pub map_id: Option<u32>,
+    pub map_name: Option<String>,
+    pub entries: Vec<GalleryEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GalleryEntry {
+    pub switch: u32,
+    pub event_id: u32,
+    pub common_events: Vec<u32>,
+    pub title: String,
+    pub prompt: String,
+    pub unlocked: bool,
+    pub pictures: Vec<GalleryPicture>,
+    pub audio: GalleryAudio,
+    pub timeline: Vec<GalleryFrame>,
+}
+
+/// The audio a recollection plays, collected across all of its frames so the
+/// dashboard can show what a scene sounds like without stepping through it.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GalleryAudio {
+    pub bgm: Vec<GallerySound>,
+    pub bgs: Vec<GallerySound>,
+    pub se: Vec<GallerySound>,
+    pub frames: usize,
+    pub scored: bool,
+    pub pictures: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GallerySound {
+    pub name: String,
+    pub path: Option<String>,
+}
+
+/// One picture of a recollection with the audio that is running when it appears.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GalleryFrame {
+    pub name: String,
+    pub path: Option<String>,
+    /// Seconds the picture stays on screen in the original scene.
+    pub hold: f64,
+    pub bgm: Option<GallerySound>,
+    pub bgs: Option<GallerySound>,
+    pub se: Vec<GallerySound>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GalleryPicture {
+    pub name: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct TrainerActor {
     pub id: u32,
     pub name: String,
@@ -146,4 +212,8 @@ pub fn apply(engine: &Engine, action: Action) -> Result<Outcome, Failure> {
 
 pub fn report(engine: &Engine, query: ReportQuery) -> Result<Report, Failure> {
     engine.semantic("trainer-report", query)
+}
+
+pub fn gallery(engine: &Engine, query: GalleryQuery) -> Result<Gallery, Failure> {
+    engine.semantic("gallery", query)
 }

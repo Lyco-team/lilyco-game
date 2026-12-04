@@ -65,7 +65,7 @@ module LilycoGame
     end
     return unless request.is_a?(Hash) && request['id'].is_a?(String)
 
-    if %w[observe act catalog flags route event scenes window trainer trainer-report].include?(request['key'])
+    if %w[observe act catalog flags route event scenes window trainer trainer-report gallery].include?(request['key'])
       handle_semantic(request)
       return
     end
@@ -108,6 +108,7 @@ module LilycoGame
     when 'scenes' then Semantic.scene_inventory
     when 'trainer' then { 'error' => Trainer.apply(request.fetch('payload')), 'report' => Trainer.report({}), 'observation' => Semantic.observation }
     when 'trainer-report' then Trainer.report(request['payload'] || {})
+    when 'gallery' then Trainer.gallery(request['payload'] || {})
     when 'window' then { 'window' => Semantic.window_page(request.fetch('payload')) }
     end
     reply(request.fetch('id'), value)

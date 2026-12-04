@@ -125,6 +125,12 @@ impl Engine {
         Ok(game)
     }
 
+    /// The runtime package the game borrows shared art and audio from, when one
+    /// is configured and reachable.
+    pub fn rtp_root(&self) -> Result<PathBuf, Failure> {
+        Ok(fs::canonicalize(&self.0.game.rtp)?)
+    }
+
     /// The RGSS generation of the configured game and the file names that follow
     /// from it, detected from its script table.
     pub fn runtime(&self) -> Result<RgssRuntime, Failure> {

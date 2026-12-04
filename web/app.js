@@ -66,6 +66,7 @@ const ENDPOINTS = [
   {m: "GET", p: "/api/assets", d: "搜索本机图片、音频和视频素材", view: "assets", probe: ""},
   {m: "POST", p: "/api/game/trainer", d: "改动运行中的游戏：开关、变量、金钱、物品、角色、传送、公共事件、回想解锁、Ruby 与存档", view: "trainer"},
   {m: "GET", p: "/api/game/trainer", d: "回想房间、回想开关、队伍状态与最近一次 Ruby 结果", view: "trainer", probe: ""},
+  {m: "GET", p: "/api/game/gallery", d: "回想画廊：每个回想条目、门控开关与它播放的 CG 图片", view: "gallery", probe: ""},
   {m: "GET", p: "/api/game/engine-api", d: "搜索已加载的类、方法与脚本位置", view: "engine", probe: "?search=Scene_Map"},
   {m: "GET", p: "/healthz", d: "服务存活检查", view: "api", probe: ""},
   {m: "GET", p: "/readyz", d: "数据库就绪检查", view: "api", probe: ""},
@@ -78,6 +79,7 @@ const VIEWS = {
   world: ["世界", "路线 · 事件 · 开关变量"],
   data: ["数据库", "RGSS Ruby Marshal 数据"],
   assets: ["素材", "图像 · 音频 · 影像"],
+  gallery: ["回想", "CG 画廊 · 回想条目 · 图片预览"],
   trainer: ["修改器", "回想解锁 · 数据修改 · Ruby 调试"],
   engine: ["引擎", "RGSS 方法索引"],
   api: ["API", "接口总览 · 调用记录"],
@@ -860,6 +862,247 @@ function bindTrainer() {
   });
 }
 
+/* ---------- recollection gallery ---------- */
+const galleryState = {data: null, entry: null, index: 0, sound: true, playing: false, timer: null, bgm: null, bgs: null, bgmPath: "", bgsPath: ""};
+
+async function loadGallery() {
+  const grid = byId("gallery");
+  try {
+    galleryState.data = await api("game/gallery");
+  } catch (error) {
+    grid.replaceChildren(empty("游戏运行后才能读取回想画廊"));
+    byId("gallery-room").textContent = "—";
+    byId("gallery-count").textContent = "—";
+    byId("gallery-unlocked").textContent = "—";
+    byId("gallery-pictures").textContent = "—";
+    byId("gallery-meta").textContent = error.message;
+    return;
+  }
+  renderGallery();
+}
+
+function renderGallery() {
+  const data = galleryState.data;
+  const entries = data?.entries || [];
+  const pictures = entries.reduce((sum, entry) => sum + entry.pictures.filter(p => p.path).length, 0);
+  byId("gallery-room").textContent = data?.map_name ? `${data.map_name}（#${data.map_id}）` : "未找到";
+  byId("gallery-count").textContent = `${entries.length} 条`;
+  byId("gallery-unlocked").textContent = `${entries.filter(entry => entry.unlocked).length} / ${entries.length}`;
+  byId("gallery-pictures").textContent = `${pictures} 张`;
+  byId("gallery-unlock").disabled = entries.length === 0 || entries.every(entry => entry.unlocked);
+  const query = byId("gallery-filter").value.trim().toLowerCase();
+  const visible = query ? entries.filter(entry => entry.title.toLowerCase().includes(query) || String(entry.switch).includes(query)) : entries;
+  byId("gallery-meta").textContent = query ? `筛选出 ${visible.length} / ${entries.length} 条` : (entries.length ? `共 ${entries.length} 条回想` : "");
+  const grid = byId("gallery");
+  if (!entries.length) { grid.replaceChildren(empty("这个游戏没有找到回想房间")); return; }
+  if (!visible.length) { grid.replaceChildren(empty("没有匹配的回想条目")); return; }
+  grid.replaceChildren(...visible.map(entry => galleryCard(entry)));
+}
+
+function galleryCard(entry) {
+  const cover = entry.pictures.find(picture => picture.path && !isPlaceholder(picture)) || entry.pictures.find(picture => picture.path);
+  const thumb = cover
+    ? h("img", {src: mediaUrl(cover.path), alt: "", loading: "lazy", decoding: "async"})
+    : h("span", {class: "glyph", text: "?"});
+  return h("button", {class: "gallery-entry", type: "button", dataset: {locked: String(!entry.unlocked)}, title: entry.title,
+    onclick: () => openGalleryEntry(entry)},
+    h("div", {class: "cover"}, thumb,
+      entry.audio && entry.audio.scored ? h("span", {class: "sound", text: "原声"}) : null,
+      h("span", {class: "badge", dataset: {state: entry.unlocked ? "on" : "off"}, text: entry.unlocked ? "已解锁" : `开关 ${entry.switch}`})),
+    h("span", {class: "cap"},
+      h("b", {text: entry.title}),
+      h("span", {text: `${entry.pictures.filter(p => p.path).length} 张 · 事件 #${entry.event_id}`})));
+}
+
+// A recollection is a scene, not a slideshow: its pictures are timed against a
+// BGM, a looping background sound and one-shot effects. The trainer replays the
+// common event, so a frame carries both its picture and the audio around it;
+// games without a rebuilt timeline fall back to the plain picture list.
+function galleryFrames(entry) {
+  const timeline = (entry.timeline || []).filter(frame => frame.path);
+  if (timeline.length) return leadInAudio(timeline);
+  return entry.pictures.filter(picture => picture.path)
+    .map(picture => ({name: picture.name, path: picture.path, hold: 4, bgm: null, bgs: null, se: []}));
+}
+
+// A gallery is browsed out of order, so a scene opens with its score already
+// playing instead of staying silent for the first few pictures: the frames
+// before the music comes in inherit it, while a later stop still reads as silence.
+function leadInAudio(frames) {
+  const music = frames.find(frame => frame.bgm);
+  const ambience = frames.find(frame => frame.bgs);
+  if (!music && !ambience) return frames;
+  const lead = frames.findIndex(frame => frame.bgm || frame.bgs);
+  return frames.map((frame, index) => index < lead
+    ? {...frame, bgm: music ? music.bgm : null, bgs: ambience ? ambience.bgs : null}
+    : frame);
+}
+
+function galleryLayer(loop) {
+  const audio = new Audio();
+  audio.loop = loop;
+  audio.preload = "auto";
+  audio.volume = loop ? 0.7 : 0.85;
+  return audio;
+}
+
+// BGM and BGS are continuous layers that only change when the scene changes
+// them; a sound effect belongs to the frame it fires on and plays once.
+function playLayer(kind, sound) {
+  const path = (sound && sound.path) || "";
+  if (kind === "se") {
+    if (!galleryState.sound || !path) return;
+    const effect = galleryLayer(false);
+    effect.src = mediaUrl(path);
+    effect.play().catch(() => {});
+    return;
+  }
+  const slot = kind === "bgm" ? "bgm" : "bgs";
+  const key = slot + "Path";
+  const player = galleryState[slot] || (galleryState[slot] = galleryLayer(true));
+  if (galleryState[key] === path) return;
+  galleryState[key] = path;
+  if (!galleryState.sound || !path) { player.pause(); player.removeAttribute("src"); return; }
+  player.src = mediaUrl(path);
+  player.play().catch(() => {});
+}
+
+function stopGallerySound() {
+  ["bgm", "bgs"].forEach(slot => {
+    const player = galleryState[slot];
+    if (player) { player.pause(); player.removeAttribute("src"); }
+    galleryState[slot + "Path"] = "";
+  });
+}
+
+function galleryTrackLabel(frame) {
+  const parts = [];
+  if (frame && frame.bgm) parts.push("BGM " + frame.bgm.name);
+  if (frame && frame.bgs) parts.push("BGS " + frame.bgs.name);
+  return parts.length ? parts.join(" · ") : "无声";
+}
+
+// "black" is the game's own fade-to-black placeholder, so a gallery should open
+// on the first real illustration instead of a black rectangle.
+const isPlaceholder = picture => /^black$/i.test(picture.name);
+
+// The scene opens on its first illustration rather than on the game's black
+// placeholder, which is what a reader expects from a gallery entry.
+function openingFrame(frames) {
+  const picture = frames.findIndex(frame => !isPlaceholder(frame));
+  return picture > 0 ? picture : 0;
+}
+
+function openGalleryEntry(entry) {
+  galleryState.entry = entry;
+  stopGallerySound();
+  const frames = galleryFrames(entry);
+  galleryState.index = openingFrame(frames);
+  clearTimeout(galleryState.timer);
+  galleryState.timer = null;
+  galleryState.playing = false;
+  byId("gallery-play").textContent = "自动播放";
+  byId("gallery-play").setAttribute("aria-pressed", "false");
+  byId("gallery-title").textContent = entry.title;
+  showGalleryFrame();
+  if (!byId("gallery-dialog").open) byId("gallery-dialog").showModal();
+}
+
+function showGalleryFrame() {
+  const entry = galleryState.entry;
+  const frames = entry ? galleryFrames(entry) : [];
+  const stage = byId("gallery-stage");
+  if (!frames.length) {
+    stage.replaceChildren(empty("这个条目没有可预览的图片"));
+    byId("gallery-pager").textContent = "";
+    byId("gallery-open").hidden = true;
+    return;
+  }
+  galleryState.index = Math.min(Math.max(galleryState.index, 0), frames.length - 1);
+  const frame = frames[galleryState.index];
+  const scene = frame;
+  const image = h("img", {src: mediaUrl(frame.path), alt: frame.name});
+  stage.replaceChildren(image);
+  playLayer("bgm", scene.bgm);
+  playLayer("bgs", scene.bgs);
+  (scene.se || []).forEach(sound => playLayer("se", sound));
+  byId("gallery-track").textContent = galleryTrackLabel(scene);
+  byId("gallery-pager").textContent = `${galleryState.index + 1} / ${frames.length} · ${frame.name}`;
+  byId("gallery-open").href = mediaUrl(frame.path);
+  byId("gallery-open").hidden = false;
+  const strip = byId("gallery-thumbs");
+  strip.replaceChildren(...frames.map((picture, index) => h("button", {type: "button", title: picture.name,
+    "aria-pressed": String(index === galleryState.index),
+    onclick: () => { galleryState.index = index; showGalleryFrame(); scheduleGallery(); }},
+    h("img", {src: mediaUrl(picture.path), alt: "", loading: "lazy", decoding: "async"}))));
+}
+
+function stepGallery(delta) {
+  const frames = galleryState.entry ? galleryFrames(galleryState.entry) : [];
+  if (frames.length < 2) return;
+  galleryState.index = (galleryState.index + delta + frames.length) % frames.length;
+  showGalleryFrame();
+  scheduleGallery();
+}
+
+// The scene advances on the timing the game itself uses: the holds rebuilt from
+// the common event, clamped so a long dialogue frame does not stall the player.
+function scheduleGallery() {
+  clearTimeout(galleryState.timer);
+  galleryState.timer = null;
+  if (!galleryState.playing) return;
+  const frames = galleryState.entry ? galleryFrames(galleryState.entry) : [];
+  if (frames.length < 2) return;
+  const hold = Math.min(Math.max(frames[galleryState.index].hold || 4, 1.2), 12);
+  galleryState.timer = setTimeout(() => {
+    galleryState.index = (galleryState.index + 1) % frames.length;
+    showGalleryFrame();
+    scheduleGallery();
+  }, hold * 1000);
+}
+
+function toggleGalleryPlay() {
+  galleryState.playing = !galleryState.playing;
+  const button = byId("gallery-play");
+  button.textContent = galleryState.playing ? "暂停播放" : "自动播放";
+  button.setAttribute("aria-pressed", String(galleryState.playing));
+  if (galleryState.playing) scheduleGallery();
+  else { clearTimeout(galleryState.timer); galleryState.timer = null; }
+}
+
+function bindGallery() {
+  byId("gallery-refresh").addEventListener("click", () => loadGallery().catch(error => toast(error.message, "bad")));
+  byId("gallery-filter").addEventListener("input", renderGallery);
+  byId("gallery-unlock").addEventListener("click", async () => {
+    await trainerApply({action: "unlock_recall"}, "解锁回想到…");
+    await loadGallery();
+  });
+  byId("gallery-sound").addEventListener("click", () => {
+    galleryState.sound = !galleryState.sound;
+    const button = byId("gallery-sound");
+    button.textContent = galleryState.sound ? "原声 开" : "原声 关";
+    button.setAttribute("aria-pressed", String(galleryState.sound));
+    if (galleryState.sound) showGalleryFrame();
+    else stopGallerySound();
+  });
+  byId("gallery-play").addEventListener("click", toggleGalleryPlay);
+  byId("gallery-dialog").addEventListener("close", () => {
+    clearTimeout(galleryState.timer);
+    galleryState.timer = null;
+    galleryState.playing = false;
+    byId("gallery-play").textContent = "自动播放";
+    byId("gallery-play").setAttribute("aria-pressed", "false");
+    stopGallerySound();
+  });
+  byId("gallery-close").addEventListener("click", () => byId("gallery-dialog").close());
+  byId("gallery-prev").addEventListener("click", () => stepGallery(-1));
+  byId("gallery-next").addEventListener("click", () => stepGallery(1));
+  byId("gallery-dialog").addEventListener("keydown", event => {
+    if (event.key === "ArrowLeft") { event.preventDefault(); stepGallery(-1); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); stepGallery(1); }
+  });
+}
+
 /* ---------- JSON tree ---------- */
 function primitive(value) {
   if (value === null) return h("span", {class: "z", text: "nil"});
@@ -1129,6 +1372,7 @@ function showView(view) {
     if (!byId("flags").dataset.loaded) loadFlags(0);
   }
   if (view === "trainer") loadTrainer();
+  if (view === "gallery") loadGallery().catch(error => toast(error.message, "bad"));
   updateLivePreview();
   if (initialized.has(view)) return;
   initialized.add(view);
@@ -1226,6 +1470,9 @@ function bind() {
   }));
   byId("flag-filter").addEventListener("input", renderFlags);
   byId("flag-named").addEventListener("change", renderFlags);
+
+  // gallery
+  bindGallery();
 
   // trainer
   bindTrainer();

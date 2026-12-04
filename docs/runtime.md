@@ -64,4 +64,23 @@ HTTP 对应 `POST /api/game/dump`。导出位于会话目录的 `exports/`，响
 | `eval` | 在游戏进程里执行 Ruby，返回 `value`、`output` 与 `error` |
 | `open_debug` | 进入游戏自带的调试场景；游戏没有该场景时返回错误 |
 
+`open_debug` 会先估算原生调试场景要画的位图高度（开关数 × 行高）：超过 4096 像素时直接返回说明而不是进场景，因为那种尺寸在手机 GPU 上会抛 `Texture dimensions exceed hardware capabilities`，而引擎会把它变成阻塞式对话框。开关数量大的游戏用 `flags` 接口或修改器的开关表单代替。
+
 `eval` 没有超时看门狗：阻塞表达式会卡住它被调用的那一帧，和原引擎的调试控制台一致。手机端把同一组脚本放进 APK 的 assets，由启动器解出后加入 `preloadScript`，所以 APK 不依赖桌面 dashboard。
+
+## 回想画廊
+
+`GET /api/game/gallery` 由 `src/native/trainer.rs` 的 `gallery()` 定义、`engine/trainer.rb` 的 `Trainer.gallery` 执行。它把回想房间读成可浏览的画廊，而不是文件列表：
+
+| 字段 | 含义 |
+| --- | --- |
+| `map_id` / `map_name` | 回想房间的地图编号与名称，未指定 `map_id` 时取第一张名字匹配回想关键词的地图 |
+| `entries[].switch` / `event_id` | 门控开关与事件编号 |
+| `entries[].unlocked` | 该开关当前是否打开 |
+| `entries[].pictures` | 场景里出现过的图片，按出现顺序去重 |
+| `entries[].timeline` | 逐帧的 `name`/`path`/`hold`/`bgm`/`bgs`/`se` |
+| `entries[].audio` | 整段场景用到的 BGM/BGS/音效汇总，`scored` 表示是否有配乐 |
+
+时间线是照着解释器走的：`231` 显示图片开一帧、`235` 消除图片收一帧、`241`/`245`/`250` 把 BGM/BGS/音效记到当前帧上，一帧的 `hold` 按 `60` 指令每秒换算，并夹到最少 `1.2` 秒，免得单帧一闪而过。素材名按 RGSS 的无扩展名规则探测（`Graphics/Pictures`、`Audio/BGM`、`Audio/BGS`、`Audio/SE`），找不到文件时 `path` 为 `null`，由前端决定怎么显示。
+
+`/media/{path}` 把这些素材发给浏览器；带 `rtp/` 前缀的路径来自引擎的运行时包（`Catalog::with_rtp`），游戏目录里没有的素材就从 RTP 取。

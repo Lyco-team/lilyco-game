@@ -68,7 +68,8 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Err("lgame requires a loopback Rapid listener".into());
     }
     let engine = Engine::new(settings)?;
-    let catalog = Catalog::new(&engine.catalog_root()?)?;
+    let rtp = engine.rtp_root().ok();
+    let catalog = Catalog::with_rtp(&engine.catalog_root()?, rtp.as_deref())?;
     let state_dir = engine.session().to_path_buf();
     let database = state_dir.join("runs.sqlite3");
     let mut rapid = rapid;
@@ -425,6 +426,7 @@ fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dy
         },
     )?;
     let reporter = engine.clone();
+    let gallery = engine.clone();
     let searcher = engine.clone();
     api.get_query(Operation::new("game-engine-api", "Search the live RGSS method index, including custom game scripts; returns signatures and script locations"), "/api/game/engine-api", move |input: semantic::CatalogQuery| {
         let searcher = searcher.clone();
@@ -451,6 +453,17 @@ fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dy
         move |input: trainer::ReportQuery| {
             let reporter = reporter.clone();
             blocking(move || trainer::report(&reporter, input))
+        },
+    )?;
+    api.get_query(
+        Operation::new(
+            "game-gallery",
+            "Read a recollection gallery: every switch-gated entry of the recollection map with the pictures its common event shows",
+        ),
+        "/api/game/gallery",
+        move |input: trainer::GalleryQuery| {
+            let gallery = gallery.clone();
+            blocking(move || trainer::gallery(&gallery, input))
         },
     )?;
     Ok(())

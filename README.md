@@ -41,6 +41,7 @@ lgame --native --dashboard
 | `game-runtime` | GET `/api/game/runtime` | 本机游戏的 RGSS 版本与脚本、数据、归档文件名 |
 | `game-trainer` | POST `/api/game/trainer` | 改动运行中的游戏：开关、变量、金钱、物品、角色、传送、公共事件、回想解锁、Ruby 与存档 |
 | `game-trainer-report` | GET `/api/game/trainer` | 回想房间、回想开关、队伍状态与最近一次 Ruby 结果 |
+| `game-gallery` | GET `/api/game/gallery` | 回想画廊：每个回想条目的门控开关、CG 图片与配乐时间线 |
 
 动作示例
 
@@ -53,6 +54,8 @@ lgame --native --dashboard
 WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的桌面主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
 
 `game-trainer` 是给玩家用的修改器：`unlock_recall` 自动找出回想房间（调用公共事件的页面所在的地图）并打开它的开关，`set_switch`/`set_variable`/`set_gold`/`give_item`/`set_actor`/`heal_party` 改动运行中的存档数据，`teleport`/`common_event`/`save` 复用原游戏的传送与存档，`eval` 在游戏进程里执行 Ruby 并返回输出与结果，`open_debug` 进入游戏自带的调试场景。WebUI 的「修改器」页把这些动作做成表单。
+
+`game-gallery` 把回想房间读成画廊：它扫描有开关条件、且会调用公共事件的页面，再按解释器的方式走一遍那些公共事件——显示图片开一帧、消除图片收一帧、BGM/BGS/音效各记到当前帧上，于是每个条目都带着自己的图片顺序、每张图停留的秒数和它周围的配乐。素材路径按 RGSS 的无扩展名规则探测，读不到的文件留空而不是猜一个路径。WebUI 的「回想」页把这份数据渲染成 CG 网格和可按原节奏自动播放的场景。
 
 Android/Waydroid 上可以用原生 WebView app 打开同一个 dashboard，实时画面和屏幕按键都能操作托管游戏。完整流程和可重复的冒烟测试见 [Android / Waydroid 冒烟测试](docs/android-waydroid.md)。
 
