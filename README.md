@@ -50,6 +50,8 @@ lgame --native --dashboard
 
 WebUI 也能从其他系统的现代浏览器使用，例如通过 SSH 本地端口转发访问运行游戏的桌面主机。Rapid 绑定回环地址，`/api/*` 请求使用运行时令牌。游戏数据、素材、会话存档和令牌保存在本机。
 
+Android/Waydroid 上可以用原生 WebView app 打开同一个 dashboard，实时画面和屏幕按键都能操作托管游戏。完整流程和可重复的冒烟测试见 [Android / Waydroid 冒烟测试](docs/android-waydroid.md)。
+
 ## Lilyco 接口
 
 ```sh
