@@ -192,7 +192,7 @@ export function createPlayer({frame, expand, indicator, naming}, input) {
     mutePage();
     syncName();
     input.modeChanged?.();
-    exit.focus({preventScroll:true});
+    stage.focus({preventScroll:true});
     if (document.fullscreenEnabled && stage.requestFullscreen) {
       void stage.requestFullscreen().then(() => {
         if (stage.hidden && document.fullscreenElement === stage) void document.exitFullscreen();
@@ -226,10 +226,17 @@ export function createPlayer({frame, expand, indicator, naming}, input) {
     const fullscreen = document.fullscreenElement === stage;
     windowMode.hidden = !fullscreen;
     if (usingNative && !fullscreen) {
-      if (stayOpen) stayOpen = false;
-      else close();
+      if (stayOpen) {
+        stayOpen = false;
+        stage.focus({preventScroll:true});
+      } else close();
     }
     usingNative = fullscreen;
+  });
+  stage.addEventListener("click", event => {
+    if (!stage.hidden && event.detail > 0 && event.target.closest("button") && !event.target.closest("form")) {
+      stage.focus({preventScroll:true});
+    }
   });
   stage.addEventListener("keydown", event => {
     if (event.key === "Escape" && (event.shiftKey || !input.enabled()) && !document.fullscreenElement) {
@@ -240,7 +247,8 @@ export function createPlayer({frame, expand, indicator, naming}, input) {
       const buttons = [...stage.querySelectorAll("button:not(:disabled), input:not(:disabled)")].filter(node => node.getClientRects().length);
       const first = buttons[0];
       const last = buttons.at(-1);
-      if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+      const focused = document.activeElement;
+      if ((event.shiftKey && (focused === first || focused === stage)) || (!event.shiftKey && focused === last)) {
         event.preventDefault();
         (event.shiftKey ? last : first)?.focus();
       }
