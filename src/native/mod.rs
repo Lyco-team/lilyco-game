@@ -69,7 +69,12 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Err("lgame requires a loopback Rapid listener".into());
     }
     let engine = Engine::new(settings)?;
-    let rtp = engine.rtp_root().ok();
+    let bridged = engine.backend()?.bridged();
+    let rtp = if bridged {
+        engine.rtp_root().ok()
+    } else {
+        None
+    };
     let catalog = Catalog::with_rtp(&engine.catalog_root()?, rtp.as_deref())?;
     let state_dir = engine.session().to_path_buf();
     let database = state_dir.join("runs.sqlite3");
@@ -80,7 +85,7 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         .any(|arg| matches!(arg.as_str(), "--dashboard" | "--http"));
     let runtime = tokio::runtime::Runtime::new()?;
     let feed = runtime.block_on(async {
-        dashboard
+        (dashboard && bridged)
             .then(|| live::Live::start(engine.clone()))
             .transpose()
     })?;

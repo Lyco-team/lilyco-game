@@ -10,8 +10,8 @@
 //!
 //! * [`Kind::MkxpZ`] runs RGSS1/2/3 and carries the Ruby bridge, so the scene
 //!   API, the semantic actions, the recollection gallery and the trainer all work.
-//! * [`Kind::EasyRpg`] runs RGSS1/2 without Ruby. The game plays, the bridge
-//!   does not exist, and the API says so instead of timing out.
+//! * [`Kind::EasyRpg`] runs RPG Maker 2000/2003.
+//! * [`Kind::Yuzu`] serves KiriKiri games through the installed yuzu-engine web player.
 //! * [`Kind::External`] launches any other executable unchanged.
 //!
 //! A distribution can describe itself with `lgame-engine.json` instead of being
@@ -23,6 +23,7 @@
 //! ```
 
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -32,6 +33,7 @@ use serde::Deserialize;
 
 use super::{
     engine::{read_json, Failure},
+    model::{Format, WebPlayer},
     package, platform,
 };
 use crate::rgss::Version;
@@ -42,6 +44,7 @@ use crate::rgss::Version;
 pub enum Kind {
     MkxpZ,
     EasyRpg,
+    Yuzu,
     External,
 }
 
@@ -56,6 +59,7 @@ impl Kind {
         match self {
             Self::MkxpZ => "mkxp-z",
             Self::EasyRpg => "EasyRPG Player",
+            Self::Yuzu => "Yuzu",
             Self::External => "external executable",
         }
     }
@@ -74,7 +78,9 @@ pub struct Backend {
 /// The process to spawn once a game folder is ready.
 pub struct Prepared {
     pub executable: PathBuf,
+    pub arguments: Vec<OsString>,
     pub bridged: bool,
+    pub player_port: Option<u16>,
 }
 
 /// `lgame-engine.json`, written by a distribution that cannot be recognised by
@@ -90,6 +96,7 @@ struct Manifest {
 impl Backend {
     /// Resolves `path` into an engine, or explains what the folder is missing.
     pub fn discover(path: &Path) -> Result<Self, Failure> {
+        let configured_kind = identify_executable(path);
         let configured = fs::canonicalize(path)?;
         let manifest = if configured.is_dir() {
             read_manifest(&configured)?
@@ -123,12 +130,12 @@ impl Backend {
             (find(&configured, candidate_names())?, configured.clone())
         };
         if let Some(executable) = candidate {
-            let mut signature = [0; 4];
-            File::open(&executable)?.read_exact(&mut signature)?;
             let resources = [base.clone(), base.join("../Resources")]
                 .into_iter()
                 .find(|path| path.join("scripts/preload").is_dir() && path.join("stdlib").is_dir());
             if let Some(resources) = resources {
+                let mut signature = [0; 4];
+                File::open(&executable)?.read_exact(&mut signature)?;
                 if !platform::native_signature(signature) {
                     return Err(Failure::Config(
                         "mkxp-z executable format does not match the host",
@@ -145,7 +152,9 @@ impl Backend {
                 // Nothing around it looks like a distribution, so it is just a
                 // program the config pointed at.
                 return Ok(Self {
-                    kind: Kind::External,
+                    kind: configured_kind
+                        .or_else(|| identify_executable(&executable))
+                        .unwrap_or(Kind::External),
                     executable,
                     name: None,
                     resources: None,
@@ -155,16 +164,18 @@ impl Backend {
                 "mkxp-z scripts/preload and stdlib are required",
             ));
         }
-        if let Some(executable) = find(&configured, easyrpg_names())? {
-            return Ok(Self {
-                kind: Kind::EasyRpg,
-                executable,
-                name: None,
-                resources: None,
-            });
+        for (kind, names) in [(Kind::EasyRpg, easyrpg_names()), (Kind::Yuzu, yuzu_names())] {
+            if let Some(executable) = find(&configured, names)? {
+                return Ok(Self {
+                    kind,
+                    executable,
+                    name: None,
+                    resources: None,
+                });
+            }
         }
         Err(Failure::Config(
-            "no engine found: expected an mkxp-z distribution, EasyRPG Player or an lgame-engine.json",
+            "no engine found: expected mkxp-z, EasyRPG Player, Yuzu or an lgame-engine.json",
         ))
     }
 
@@ -182,13 +193,95 @@ impl Backend {
         self.name.as_deref().unwrap_or_else(|| self.kind.label())
     }
 
-    /// Rejects a game the engine cannot run before anything is copied or spawned.
-    pub fn validate(&self, version: Version) -> Result<(), Failure> {
+    pub fn format(&self) -> Format {
         match self.kind {
-            Kind::EasyRpg if version == Version::VxAce => Err(Failure::Config(
-                "EasyRPG Player runs RGSS1 and RGSS2 only; use mkxp-z for VX Ace",
+            Kind::MkxpZ => Format::Rgss,
+            Kind::EasyRpg => Format::RpgMaker2000Or2003,
+            Kind::Yuzu => Format::Kirikiri,
+            Kind::External => Format::External,
+        }
+    }
+
+    pub fn player_port(&self, player: Option<&WebPlayer>) -> Result<Option<u16>, Failure> {
+        match (self.kind, player) {
+            (Kind::Yuzu, Some(player)) if player.port != 0 => Ok(Some(player.port)),
+            (Kind::Yuzu, _) => Err(Failure::Config(
+                "set game.web_player with a nonzero loopback port and web_root",
             )),
-            _ => Ok(()),
+            (_, Some(_)) => Err(Failure::Config(
+                "game.web_player is only available for yuzu-server",
+            )),
+            (_, None) => Ok(None),
+        }
+    }
+
+    /// Prepares a local runtime. Arguments always go directly to the executable.
+    pub fn external(
+        &self,
+        source: &Path,
+        session: &Path,
+        args: Option<&[String]>,
+        player: Option<&WebPlayer>,
+    ) -> Result<Prepared, Failure> {
+        let player_port = self.player_port(player)?;
+        let arguments = if let (Some(port), Some(player)) = (player_port, player) {
+            if args.is_some() {
+                return Err(Failure::Config(
+                    "yuzu-server arguments are derived from game.source and game.web_player",
+                ));
+            }
+            yuzu_arguments(source, &player.web_root, port)?
+        } else {
+            let defaults = self.native_arguments(source, session)?;
+            match args {
+                Some(args) if args.iter().any(|arg| arg == "{game}") => args
+                    .iter()
+                    .map(|arg| {
+                        if arg == "{game}" {
+                            source.as_os_str().to_owned()
+                        } else {
+                            arg.into()
+                        }
+                    })
+                    .collect(),
+                Some(_) => {
+                    return Err(Failure::Config(
+                        "game.arguments requires a standalone {game} argument",
+                    ))
+                }
+                None => defaults,
+            }
+        };
+        Ok(Prepared {
+            executable: self.executable.clone(),
+            arguments,
+            bridged: false,
+            player_port,
+        })
+    }
+
+    fn native_arguments(&self, source: &Path, session: &Path) -> Result<Vec<OsString>, Failure> {
+        let path = source.as_os_str().to_owned();
+        match self.kind {
+            Kind::EasyRpg => {
+                if !has_file(source, "RPG_RT.ldb") || !has_file(source, "RPG_RT.lmt") {
+                    return Err(Failure::Config(
+                        "EasyRPG requires RPG Maker 2000/2003 data (RPG_RT.ldb and RPG_RT.lmt)",
+                    ));
+                }
+                let saves = session.join("saves");
+                fs::create_dir_all(&saves)?;
+                Ok(vec![
+                    "--project-path".into(),
+                    path,
+                    "--save-path".into(),
+                    saves.into_os_string(),
+                ])
+            }
+            Kind::External => Ok(vec![path]),
+            _ => Err(Failure::Config(
+                "engine needs a dedicated launch configuration",
+            )),
         }
     }
 
@@ -243,40 +336,92 @@ impl Backend {
         )
     }
 
-    /// Copies the engine into the session so the game runs from a private
-    /// directory, and returns the executable to spawn.
+    /// The RGSS engine is staged beside `mkxp.json`. External apps run from their installation.
     pub fn install(&self, session: &Path) -> Result<PathBuf, Failure> {
-        let name = if self.kind == Kind::MkxpZ {
-            format!("mkxp-z{}", std::env::consts::EXE_SUFFIX)
-        } else {
-            self.executable
-                .file_name()
-                .ok_or(Failure::Config("engine executable"))?
-                .to_string_lossy()
-                .into_owned()
-        };
-        let executable = session.join(name);
+        let executable = session.join(format!("mkxp-z{}", std::env::consts::EXE_SUFFIX));
         let parent = self
             .executable
             .parent()
             .ok_or(Failure::Config("engine directory"))?;
-        if self.kind == Kind::MkxpZ {
-            for entry in fs::read_dir(parent)? {
-                let entry = entry?;
-                let filename = entry.file_name();
-                let path = entry.path();
-                let is_library = path.extension().is_some_and(|ext| {
-                    (cfg!(windows) && ext.eq_ignore_ascii_case("dll"))
-                        || (cfg!(target_os = "macos") && ext == "dylib")
-                });
-                if is_library && entry.file_type()?.is_file() {
-                    copy_binary(&path, &session.join(filename))?;
-                }
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let path = entry.path();
+            let is_library = path.extension().is_some_and(|ext| {
+                (cfg!(windows) && ext.eq_ignore_ascii_case("dll"))
+                    || (cfg!(target_os = "macos") && ext == "dylib")
+            });
+            if is_library && entry.file_type()?.is_file() {
+                copy_binary(&path, &session.join(entry.file_name()))?;
             }
         }
         copy_binary(&self.executable, &executable)?;
         Ok(executable)
     }
+}
+
+fn yuzu_arguments(source: &Path, web: &Path, port: u16) -> Result<Vec<OsString>, Failure> {
+    let xp3_header = b"XP3\r\n \n\x1a\x8b\x67\x01";
+    let valid_archive = fs::read_dir(source).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            let mut header = [0; 11];
+            entry.ok().is_some_and(|entry| {
+                let path = entry.path();
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("xp3"))
+                    && path.is_file()
+                    && File::open(path)
+                        .and_then(|mut file| file.read_exact(&mut header))
+                        .is_ok()
+                    && &header == xp3_header
+            })
+        })
+    });
+    if !valid_archive {
+        return Err(Failure::Config(
+            "yuzu-server requires a directory with KiriKiri XP3 archives",
+        ));
+    }
+    let web = fs::canonicalize(web)?;
+    if !web.join("index.html").is_file() {
+        return Err(Failure::Config(
+            "game.web_player.web_root must contain the Yuzu player index.html",
+        ));
+    }
+    Ok(vec![
+        "--data".into(),
+        source.as_os_str().to_owned(),
+        "--web".into(),
+        web.into_os_string(),
+        "--addr".into(),
+        format!("127.0.0.1:{port}").into(),
+    ])
+}
+
+fn has_file(directory: &Path, name: &str) -> bool {
+    fs::read_dir(directory).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                entry.file_name().eq_ignore_ascii_case(name) && entry.path().is_file()
+            })
+        })
+    })
+}
+
+fn identify_executable(path: &Path) -> Option<Kind> {
+    let name = path.file_name()?;
+    if easyrpg_names()
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+    {
+        return Some(Kind::EasyRpg);
+    }
+    if yuzu_names()
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+    {
+        return Some(Kind::Yuzu);
+    }
+    None
 }
 
 /// Candidate executable names for an mkxp-z distribution on this host.
@@ -302,6 +447,13 @@ fn easyrpg_names() -> Vec<String> {
     ["easyrpg-player", "EasyRPG", "easyrpg"]
         .into_iter()
         .map(|name| format!("{name}{suffix}"))
+        .collect()
+}
+
+fn yuzu_names() -> Vec<String> {
+    ["yuzu-server"]
+        .into_iter()
+        .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
         .collect()
 }
 
@@ -411,15 +563,53 @@ mod tests {
     }
 
     #[test]
-    fn easyrpg_rejects_vx_ace() {
+    fn easyrpg_accepts_lcf_and_rejects_rgss() {
         let area = tempfile::tempdir().unwrap();
         let executable = area
             .path()
             .join(format!("easyrpg-player{}", std::env::consts::EXE_SUFFIX));
-        fs::write(&executable, b"#!/bin/sh\n").unwrap();
-        let backend = super::Backend::discover(area.path()).unwrap();
+        fs::write(&executable, b"fixture").unwrap();
+        let backend = Backend::discover(&executable).unwrap();
         assert_eq!(backend.kind(), Kind::EasyRpg);
-        assert!(backend.validate(crate::rgss::Version::VxAce).is_err());
-        assert!(backend.validate(crate::rgss::Version::Xp).is_ok());
+        assert!(backend
+            .external(area.path(), area.path(), None, None)
+            .is_err());
+        fs::write(area.path().join("rpg_rt.LDB"), b"fixture").unwrap();
+        fs::write(area.path().join("RPG_RT.lmt"), b"fixture").unwrap();
+        let prepared = backend
+            .external(area.path(), area.path(), None, None)
+            .unwrap();
+        assert_eq!(prepared.arguments[0], "--project-path");
+        assert_eq!(prepared.arguments[1], area.path().as_os_str());
+        assert!(area.path().join("saves").is_dir());
+    }
+
+    #[test]
+    fn yuzu_routes_kirikiri_archives_to_its_existing_web_player() {
+        let area = tempfile::tempdir().unwrap();
+        let executable = area
+            .path()
+            .join(format!("yuzu-server{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&executable, b"fixture").unwrap();
+        let backend = Backend::discover(&executable).unwrap();
+        assert_eq!(backend.kind(), Kind::Yuzu);
+        let web = area.path().join("web");
+        fs::create_dir(&web).unwrap();
+        fs::write(web.join("index.html"), b"fixture").unwrap();
+        let player = super::WebPlayer {
+            port: 4302,
+            web_root: web,
+        };
+        assert!(backend
+            .external(area.path(), area.path(), None, Some(&player))
+            .is_err());
+        fs::write(area.path().join("data.XP3"), b"XP3\r\n \n\x1a\x8b\x67\x01").unwrap();
+        let prepared = backend
+            .external(area.path(), area.path(), None, Some(&player))
+            .unwrap();
+        assert_eq!(prepared.arguments[0], "--data");
+        assert_eq!(prepared.arguments[1], area.path().as_os_str());
+        assert_eq!(prepared.arguments.last().unwrap(), "127.0.0.1:4302");
+        assert_eq!(prepared.player_port, Some(4302));
     }
 }

@@ -4,7 +4,7 @@ rapid = "/absolute/path/to/lilyco-game/Rapid.toml"
 [game]
 source = "/absolute/path/to/your/game"
 # 引擎发行目录、其中的可执行文件，或带 lgame-engine.json 的目录。
-# 默认用 mkxp-z（RGSS1/2/3，带 Ruby 桥）；EasyRPG Player 只覆盖 RGSS1/2。
+# 默认用 mkxp-z（RGSS1/2/3，带 Ruby 桥）；EasyRPG Player 对应 RPG Maker 2000/2003。
 engine = "/absolute/path/to/mkxp-z"
 rtp = "/absolute/path/to/RPGVXAce"
 # RGSS1 用 RPG Maker XP 的 RTP，RGSS2 用 VX 的 RTP。

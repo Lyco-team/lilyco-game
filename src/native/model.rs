@@ -17,7 +17,17 @@ pub struct Settings {
 pub struct Game {
     pub source: PathBuf,
     pub engine: PathBuf,
-    pub rtp: PathBuf,
+    pub rtp: Option<PathBuf>,
+    /// Literal process arguments. A standalone `{game}` passes the chosen path as one argument.
+    pub arguments: Option<Vec<String>>,
+    pub web_player: Option<WebPlayer>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebPlayer {
+    pub port: u16,
+    pub web_root: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -85,22 +95,38 @@ pub struct Snapshot {
     pub ui: SceneUi,
 }
 
-/// Which RGSS generation the managed game is written for, plus the file names
-/// that follow from it, so a client can tell an XP game from a VX Ace one.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Rgss,
+    RpgMaker2000Or2003,
+    Kirikiri,
+    External,
+}
+
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
-pub struct RgssRuntime {
-    pub version: u8,
-    pub engine: String,
-    /// The engine distribution driving the game: `mkxp-z`, `EasyRPG Player`, or
-    /// whatever an `lgame-engine.json` calls itself.
+pub struct Capabilities {
+    pub native_window: bool,
+    pub web_video: bool,
+    pub web_audio: bool,
+    pub web_input: bool,
+    pub semantic: bool,
+}
+
+/// Native runtime identity plus metadata for formats with a data catalog.
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+pub struct Runtime {
     pub backend: String,
-    /// Whether that engine carries the Ruby bridge. Without it the game runs but
-    /// the scene, semantic and trainer APIs have nothing to talk to.
+    pub format: Format,
     pub bridged: bool,
-    pub library: String,
-    pub scripts: String,
-    pub data_extension: String,
-    pub archive_extension: String,
+    pub capabilities: Capabilities,
+    pub player_url: Option<String>,
+    pub engine: String,
+    pub version: Option<u8>,
+    pub library: Option<String>,
+    pub scripts: Option<String>,
+    pub data_extension: Option<String>,
+    pub archive_extension: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]

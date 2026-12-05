@@ -229,6 +229,7 @@ function setConnection(kind, text) {
 function renderSnapshot(snap, world) {
   state.snap = snap;
   state.running = Boolean(snap);
+  if (usesExternalEngine()) byId("open-engine-player").hidden = !snap || !engineState.runtime.player_url;
   byId("scene").textContent = snap?.scene || "—";
   byId("map").textContent = snap?.player ? `${world?.map_name ? world.map_name + " · " : ""}#${snap.player.map_id}` : (world?.map_name || "—");
   byId("position").textContent = snap?.player ? `${snap.player.x}, ${snap.player.y}` : "—";
@@ -240,8 +241,8 @@ function renderSnapshot(snap, world) {
     flags.append(
       h("span", {class: `flag ${snap.ui.busy ? "on" : ""}`, text: snap.ui.busy ? "忙碌" : "空闲"}),
       h("span", {class: `flag ${snap.ui.choice ? "on" : ""}`, text: snap.ui.choice ? "选择中" : "无选择"}),
-      world?.running_event ? h("span", {class: "flag on", text: `事件 #${world.event_id ?? "?"}`}) : null,
     );
+    if (world?.running_event) flags.append(h("span", {class: "flag on", text: `事件 #${world.event_id ?? "?"}`}));
   } else flags.textContent = "—";
   const allowed = new Set(snap?.player?.allowed || []);
   $$(".key[data-key]").forEach(key => key.classList.toggle("allowed", allowed.has(key.dataset.key)));
@@ -1271,22 +1272,33 @@ function previewAsset(item) {
 
 /* ---------- engine ---------- */
 const engineState = {query: "", offset: null, runtime: null};
-const BRIDGE_NOTE = "该引擎没有 Ruby 桥：游戏能跑、能看画面，但场景、语义动作与修改器接口都没有可对话的一方。";
+const BRIDGE_NOTE = "此引擎在主机的原生窗口运行。请在原生窗口查看画面、听声音和操作手柄。";
 const BRIDGE_LIVE = "桥接脚本由引擎在首个 Input.update 时载入，状态、场景与修改器接口都走它。";
+const usesExternalEngine = () => engineState.runtime?.bridged === false;
+const YUZU_NOTE = "使用 Yuzu 播放器游玩，画面、语音和音乐由播放器输出。";
 async function loadRuntime() {
   try {
-    engineState.runtime = await api("game/runtime");
+    engineState.runtime ??= await api("game/runtime");
   } catch (error) {
     byId("engine-backend-note").textContent = error.message;
     return;
   }
   const r = engineState.runtime;
   byId("engine-backend").textContent = r.backend || "—";
-  byId("engine-rgss").textContent = r.engine || "—";
+  byId("engine-rgss").textContent = r.version ? r.engine : "—";
   byId("engine-bridged").textContent = r.bridged ? "有 · 语义 / 修改器可用" : "无";
   byId("engine-files").textContent = `${r.scripts || "—"} · ${r.archive_extension || "—"}`;
-  byId("engine-stats").dataset.state = r.bridged ? "ok" : "bad";
-  byId("engine-backend-note").textContent = r.bridged ? BRIDGE_LIVE : BRIDGE_NOTE;
+  byId("engine-stats").dataset.state = "ok";
+  const description = r.player_url ? YUZU_NOTE : BRIDGE_NOTE;
+  byId("engine-backend-note").textContent = r.bridged ? BRIDGE_LIVE : description;
+  if (usesExternalEngine()) {
+    state.semantic = false;
+    $$("[data-bridge-only]").forEach(node => { node.hidden = true; });
+    const note = byId("native-window-note");
+    note.hidden = false;
+    byId("native-window-status").textContent = r.player_url ? description : `${r.backend} · ${description}`;
+    if (r.player_url) byId("open-engine-player").href = r.player_url;
+  }
 }
 
 function paramText([kind, name]) {
@@ -1373,7 +1385,7 @@ async function checkHealth() {
 /* ---------- navigation ---------- */
 const initialized = new Set();
 function showView(view) {
-  if (!VIEWS[view]) view = "console";
+  if (!Object.hasOwn(VIEWS, view) || (usesExternalEngine() && document.querySelector(`[data-view="${view}"][data-bridge-only]`))) view = "console";
   state.view = view;
   heldKeys = [];
   holdInputs.clear();
@@ -1422,7 +1434,7 @@ function bind() {
   else $$(".key[data-key]").forEach(button => button.addEventListener("click", () => step(button.dataset.key)));
   const keymap = {ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "confirm", " ": "confirm", Escape: "cancel", Backspace: "cancel"};
   addEventListener("keydown", event => {
-    if (state.view !== "console" || !byId("kbd-enabled").checked || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (usesExternalEngine() || state.view !== "console" || !byId("kbd-enabled").checked || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest("input, textarea, select, dialog[open]") || document.querySelector("dialog[open]")) return;
     if (event.target.closest("button") && (event.key === "Enter" || event.key === " ")) return;
     const key = keymap[event.key];
@@ -1576,7 +1588,7 @@ const player = playModule?.createPlayer(
         if (!player.isOpen()) renderObservation(state.obs, state.snap);
       }, 0);
     },
-    enabled:() => state.view === "console" && state.running && !document.querySelector("dialog[open]"),
+    enabled:() => !usesExternalEngine() && state.view === "console" && state.running && !document.querySelector("dialog[open]"),
     tap(key) {
       if (key === "menu") {
         if (state.obs?.actions.includes("open_menu")) void act({action:"open_menu"});
@@ -1618,16 +1630,22 @@ function updateLivePreview() {
 }
 function syncLive() {
   if (document.hidden) { heldKeys = []; holdInputs.clear(); }
-  if (document.hidden || !byId("auto-refresh").checked) realtime?.close();
+  if (document.hidden || !byId("auto-refresh").checked || usesExternalEngine()) realtime?.close();
   else realtime?.open();
   updateLivePreview();
 }
 bind();
+await loadRuntime();
 showView(location.hash.slice(1) || "console");
 byId("auto-refresh").addEventListener("change", syncLive);
 byId("auto-capture").addEventListener("change", updateLivePreview);
 document.addEventListener("visibilitychange", syncLive);
 syncLive();
-if (!liveModule) await refresh();
+if (usesExternalEngine()) {
+  await refresh();
+  setInterval(() => {
+    if (!document.hidden && byId("auto-refresh").checked && !state.busy) void refresh();
+  }, 1500);
+} else if (!liveModule) await refresh();
 checkHealth();
 setInterval(checkHealth, 15000);

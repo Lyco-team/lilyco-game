@@ -1,6 +1,6 @@
 # Lilyco Game
 
-用 Lilyco 的 CLI、MCP 和浏览器操作本机 RPG Maker 游戏。工作台通过本机 mkxp-z 启动游戏，运行玩家本机的原游戏脚本、地图和素材，支持 RPG Maker XP（RGSS1）、VX（RGSS2）和 VX Ace（RGSS3）。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。
+用 Lilyco 的 CLI、MCP 和 WebView 启动本机游戏。工作台支持用 mkxp-z 游玩 RPG Maker XP、VX 和 VX Ace，用 EasyRPG Player 打开 2000/2003 的原生窗口，以及用 yuzu-engine 播放 KiriKiri 视觉小说。Rapid 提供本地 HTTP、OpenAPI、工具发现和 SQLite 任务历史。各引擎通过运行时接口声明能力。
 
 ## 本机运行
 
@@ -49,7 +49,7 @@ lgame --native --dashboard
 {"action":"move","direction":"right"}
 ```
 
-`game-runtime` 同时报出是谁在跑这个游戏：`backend` 是引擎名字，`bridged` 说明它是否带 Ruby 桥。mkxp-z 带桥，场景、语义动作、修改器与画廊都靠它；EasyRPG Player 或任何 `lgame-engine.json` 声明的外部引擎不带桥：`launch` 会正常返回进程号并把 `scene` 写成 `EasyRPG Player (no bridge)`，`stop` 照样能结束它，但 `step`、语义动作与修改器会立刻说明缺桥，而不是等到超时。引擎的识别顺序、清单格式和各后端的能力见[引擎后端](docs/runtime.md#引擎后端)。
+`game-runtime` 返回游戏格式、引擎和能力。mkxp-z 提供场景、远程输入、画面与语义操作。EasyRPG 和通用外部进程可托管启停，游戏在主机窗口运行。Yuzu 由 Lilyco Game 启动，在自己的浏览器播放器处理画面、声音和输入。见[引擎与 WebView 配置](docs/runtime.md#引擎后端)。
 
 `game-engine-api` 索引正在运行的 RGSS 引擎和游戏脚本。场景选项、操作 ID、时机提示和数字范围随原游戏状态变化。参见[场景控制契约](docs/scene-controls.md)了解焦点、场景专用操作和战斗弹窗。升级后重新启动托管的游戏进程以加载新版桥接脚本。
 
