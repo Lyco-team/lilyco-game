@@ -7,6 +7,11 @@ license = "MIT OR Apache-2.0"
 description = "Lilyco tools for local RPG Maker games, with CLI, MCP and a browser console"
 repository = "https://github.com/Lyco-team/lilyco-game"
 
+[lib]
+name = "lilyco_game"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "lgame"
 path = "src/main.rs"
