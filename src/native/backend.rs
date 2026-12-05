@@ -413,7 +413,9 @@ mod tests {
     #[test]
     fn easyrpg_rejects_vx_ace() {
         let area = tempfile::tempdir().unwrap();
-        let executable = area.path().join("easyrpg-player");
+        let executable = area
+            .path()
+            .join(format!("easyrpg-player{}", std::env::consts::EXE_SUFFIX));
         fs::write(&executable, b"#!/bin/sh\n").unwrap();
         let backend = super::Backend::discover(area.path()).unwrap();
         assert_eq!(backend.kind(), Kind::EasyRpg);

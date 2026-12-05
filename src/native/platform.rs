@@ -2,8 +2,10 @@ use std::{
     fs::{self, DirBuilder, OpenOptions},
     io,
     path::Path,
-    process::Command,
 };
+
+#[cfg(unix)]
+use std::process::Command;
 
 use super::engine::Failure;
 
