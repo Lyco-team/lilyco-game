@@ -2,6 +2,7 @@ use std::{
     fs::{self, DirBuilder, OpenOptions},
     io,
     path::Path,
+    process::Child,
 };
 
 #[cfg(unix)]
@@ -144,4 +145,27 @@ fn alive(pid: u32) -> bool {
         .and_then(|stat| stat.rsplit(')').next().map(str::to_owned))
         .and_then(|rest| rest.split_whitespace().next().map(str::to_owned))
         .is_some_and(|state| state != "Z")
+}
+
+/// Stop a directly managed child while its handle still identifies the same process.
+pub fn stop_child(child: &mut Child) -> io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status()?;
+        for _ in 0..40 {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    child.kill()?;
+    child.wait()?;
+    Ok(())
 }

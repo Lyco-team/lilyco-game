@@ -1,9 +1,10 @@
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Arc,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -14,7 +15,7 @@ use uuid::Uuid;
 
 use super::{
     backend::{Backend, Prepared},
-    model::{Key, RgssRuntime, SceneUi, Settings, Snapshot, Step},
+    model::{Capabilities, Key, Runtime, SceneUi, Settings, Snapshot, Step},
     package, platform,
 };
 use crate::rgss::Version;
@@ -57,7 +58,7 @@ pub enum Failure {
 }
 
 #[derive(Clone)]
-pub struct Engine(Arc<Settings>);
+pub struct Engine(Arc<Settings>, Arc<Mutex<Option<Child>>>);
 
 #[derive(Deserialize)]
 struct Reply {
@@ -95,7 +96,7 @@ impl Engine {
         } else {
             platform::private_directory(session)?;
         }
-        Ok(Self(Arc::new(settings)))
+        Ok(Self(Arc::new(settings), Arc::default()))
     }
 
     pub fn session(&self) -> &Path {
@@ -118,6 +119,11 @@ impl Engine {
     }
 
     pub fn catalog_root(&self) -> Result<PathBuf, Failure> {
+        if !self.bridged()? {
+            let catalog = self.session().join("empty-catalog");
+            fs::create_dir_all(catalog.join("Data"))?;
+            return Ok(catalog);
+        }
         let source = fs::canonicalize(&self.0.game.source)?;
         if Version::detect(&source).is_some() && package::archive(&source)?.is_none() {
             return Ok(source);
@@ -131,23 +137,41 @@ impl Engine {
     /// The runtime package the game borrows shared art and audio from, when one
     /// is configured and reachable.
     pub fn rtp_root(&self) -> Result<PathBuf, Failure> {
-        Ok(fs::canonicalize(&self.0.game.rtp)?)
+        let path = self
+            .0
+            .game
+            .rtp
+            .as_deref()
+            .ok_or(Failure::Config("set game.rtp for mkxp-z"))?;
+        Ok(fs::canonicalize(path)?)
     }
 
-    /// The RGSS generation of the configured game and the file names that follow
-    /// from it, detected from its script table.
-    pub fn runtime(&self) -> Result<RgssRuntime, Failure> {
-        let version = self.version()?;
+    pub fn runtime(&self) -> Result<Runtime, Failure> {
         let backend = self.backend()?;
-        Ok(RgssRuntime {
-            version: version.number(),
-            engine: version.label().to_string(),
-            backend: backend.label().to_string(),
-            bridged: backend.bridged(),
-            library: version.engine_library().to_string(),
-            scripts: version.scripts().to_string(),
-            data_extension: version.data_extension().to_string(),
-            archive_extension: version.archive_extension().to_string(),
+        let bridged = backend.bridged();
+        let player = backend.player_port(self.0.game.web_player.as_ref())?;
+        let version = bridged.then(|| self.version()).transpose()?;
+        Ok(Runtime {
+            backend: backend.label().to_owned(),
+            format: backend.format(),
+            bridged,
+            capabilities: Capabilities {
+                native_window: player.is_none(),
+                web_video: bridged || player.is_some(),
+                web_audio: player.is_some(),
+                web_input: bridged || player.is_some(),
+                semantic: bridged,
+            },
+            player_url: player.map(|port| format!("http://127.0.0.1:{port}/")),
+            engine: version.map_or_else(
+                || backend.label().to_owned(),
+                |value| value.label().to_owned(),
+            ),
+            version: version.map(Version::number),
+            library: version.map(|value| value.engine_library().to_owned()),
+            scripts: version.map(|value| value.scripts().to_owned()),
+            data_extension: version.map(|value| value.data_extension().to_owned()),
+            archive_extension: version.map(|value| value.archive_extension().to_owned()),
         })
     }
 
@@ -187,16 +211,13 @@ impl Engine {
     }
 
     pub fn status(&self) -> Result<Snapshot, Failure> {
+        if !self.bridged()? {
+            return self.external_status();
+        }
         let state: Snapshot = match read_json(&self.session().join("state.json")) {
             Ok(state) => state,
-            // Nothing writes `state.json` without the Ruby bridge, so a running
-            // bridgeless engine is only visible through the pid it recorded. A
-            // bridged engine that has not written it yet is still starting, and
-            // answering with a stand-in snapshot would look like a loaded game.
-            Err(Failure::Io(error))
-                if error.kind() == io::ErrorKind::NotFound && !self.bridged()? =>
-            {
-                return self.external_status();
+            Err(Failure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(Failure::NotRunning);
             }
             Err(error) => return Err(error),
         };
@@ -261,7 +282,9 @@ impl Engine {
         if !self.is_managed(pid) {
             return Err(Failure::NotRunning);
         }
-        platform::terminate(pid)?;
+        if !self.stop_child(pid)? {
+            platform::terminate(pid)?;
+        }
         match fs::remove_file(self.session().join("pid.json")) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -287,13 +310,22 @@ impl Engine {
     }
 
     fn external_snapshot(&self, pid: u32) -> Result<Snapshot, Failure> {
-        let label = self.backend()?.label().to_string();
+        let backend = self.backend()?;
+        let label = backend.label();
+        let detail = if backend
+            .player_port(self.0.game.web_player.as_ref())?
+            .is_some()
+        {
+            "web player"
+        } else {
+            "native window"
+        };
         Ok(Snapshot {
             pid,
             semantic_version: 0,
             // A scene name would be a guess: nothing in a bridgeless engine
             // reports one. Say what is actually known instead.
-            scene: format!("{label} (no bridge)"),
+            scene: format!("{label} ({detail})"),
             player: None,
             ui: SceneUi {
                 busy: false,
@@ -331,6 +363,11 @@ impl Engine {
     }
 
     fn is_managed(&self, pid: u32) -> bool {
+        if let Ok(mut tracked) = self.1.lock() {
+            if let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) {
+                return child.try_wait().is_ok_and(|result| result.is_none());
+            }
+        }
         let lock = platform::private_file()
             .read(true)
             .write(true)
@@ -433,10 +470,30 @@ impl Engine {
 
     fn prepare(&self) -> Result<Prepared, Failure> {
         let source = fs::canonicalize(&self.0.game.source)?;
-        let backend = Backend::discover(&self.0.game.engine)?;
+        let backend = self.backend()?;
+        let prepared = if backend.bridged() {
+            backend.player_port(self.0.game.web_player.as_ref())?;
+            if self.0.game.arguments.is_some() {
+                return Err(Failure::Config(
+                    "game.arguments is only available for external engines",
+                ));
+            }
+            self.prepare_rgss(&backend, &source)?
+        } else {
+            backend.external(
+                &source,
+                self.session(),
+                self.0.game.arguments.as_deref(),
+                self.0.game.web_player.as_ref(),
+            )?
+        };
+        self.clear_status()?;
+        Ok(prepared)
+    }
+
+    fn prepare_rgss(&self, backend: &Backend, source: &Path) -> Result<Prepared, Failure> {
         let game = self.session().join("game");
-        let version = package::prepare(&source, &game)?;
-        backend.validate(version)?;
+        let version = package::prepare(source, &game)?;
         for (name, body) in [
             ("lease.rb", LEASE),
             ("compat.rb", COMPAT),
@@ -449,8 +506,17 @@ impl Engine {
         ] {
             fs::write(self.session().join(name), body)?;
         }
-        let rtp = fs::canonicalize(&self.0.game.rtp)?;
+        let rtp = self.rtp_root()?;
         backend.configure(self.session(), &game, version, &rtp, &self.data_path_app()?)?;
+        Ok(Prepared {
+            executable: backend.install(self.session())?,
+            arguments: Vec::new(),
+            bridged: true,
+            player_port: None,
+        })
+    }
+
+    fn clear_status(&self) -> Result<(), Failure> {
         for name in [
             "state.json",
             "request.json",
@@ -466,11 +532,7 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        let executable = backend.install(self.session())?;
-        Ok(Prepared {
-            executable,
-            bridged: backend.bridged(),
-        })
+        Ok(())
     }
 
     /// Stable per-game folder name under the mkxp-z save root.
@@ -519,14 +581,27 @@ impl Engine {
     }
 
     fn spawn(&self, prepared: &Prepared) -> Result<Snapshot, Failure> {
+        if let Some(port) = prepared.player_port {
+            TcpListener::bind(player_addr(port)).map_err(|error| {
+                if error.kind() == io::ErrorKind::AddrInUse {
+                    Failure::Config("Yuzu player port is already in use")
+                } else {
+                    Failure::Io(error)
+                }
+            })?;
+        }
         let log_path = self.session().join("engine.log");
         let log = File::create(&log_path)?;
-        let game_data = self.session().join("xdg-data");
-        fs::create_dir_all(&game_data)?;
-        let mut child = Command::new(&prepared.executable)
+        let mut command = Command::new(&prepared.executable);
+        if prepared.bridged {
+            let game_data = self.session().join("xdg-data");
+            fs::create_dir_all(&game_data)?;
+            command.env("XDG_DATA_HOME", game_data);
+        }
+        let mut child = command
+            .args(&prepared.arguments)
             .current_dir(self.session())
             .env("LILYCO_GAME_SESSION", self.session())
-            .env("XDG_DATA_HOME", game_data)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -537,22 +612,7 @@ impl Engine {
             return Err(error);
         }
         if !prepared.bridged {
-            // Nothing writes `state.json` without the Ruby bridge, so waiting for
-            // it would only end in a timeout that hides the real reason. Give the
-            // process a moment to fail loudly, then report it as running: it is.
-            thread::sleep(Duration::from_millis(600));
-            let pid = child.id();
-            return match child.try_wait()? {
-                Some(_) => Err(Failure::Exited(log_path)),
-                None => {
-                    // Nobody else will reap it: the pid file only records the
-                    // number, so the child has to be waited on from here.
-                    thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                    self.external_snapshot(pid)
-                }
-            };
+            return self.track_external(child, log_path, prepared.player_port);
         }
         let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);
         while Instant::now() < deadline {
@@ -573,6 +633,109 @@ impl Engine {
         let _ = child.wait();
         Err(Failure::Timeout(log_path))
     }
+
+    fn track_external(
+        &self,
+        mut child: Child,
+        log_path: PathBuf,
+        port: Option<u16>,
+    ) -> Result<Snapshot, Failure> {
+        if let Some(port) = port {
+            let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);
+            loop {
+                if child.try_wait()?.is_some() {
+                    return Err(Failure::Exited(log_path));
+                }
+                if player_ready(port) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Failure::Timeout(log_path));
+                }
+                thread::sleep(POLL);
+            }
+        } else {
+            // A window-only process has no readiness endpoint. Detect an immediate crash.
+            thread::sleep(Duration::from_millis(600));
+            if child.try_wait()?.is_some() {
+                return Err(Failure::Exited(log_path));
+            }
+        }
+        let pid = child.id();
+        let mut tracked = self
+            .1
+            .lock()
+            .map_err(|_| io::Error::other("engine process lock"))?;
+        *tracked = Some(child);
+        drop(tracked);
+        let weak = Arc::downgrade(&self.1);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(300));
+            let Some(shared) = weak.upgrade() else { break };
+            let Ok(mut tracked) = shared.lock() else {
+                break;
+            };
+            let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) else {
+                break;
+            };
+            if child.try_wait().is_ok_and(|result| result.is_some()) {
+                break;
+            }
+        });
+        self.external_snapshot(pid)
+    }
+
+    fn stop_child(&self, pid: u32) -> Result<bool, Failure> {
+        let mut tracked = self
+            .1
+            .lock()
+            .map_err(|_| io::Error::other("engine process lock"))?;
+        let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) else {
+            return Ok(false);
+        };
+        platform::stop_child(child)?;
+        Ok(true)
+    }
+}
+
+fn player_addr(port: u16) -> SocketAddr {
+    ([127, 0, 0, 1], port).into()
+}
+
+fn player_ready(port: u16) -> bool {
+    let timeout = Duration::from_millis(150);
+    let response = (|| -> io::Result<Vec<u8>> {
+        let mut stream = TcpStream::connect_timeout(&player_addr(port), timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        )?;
+        let mut response = Vec::new();
+        stream.take(1024).read_to_end(&mut response)?;
+        Ok(response)
+    })();
+    response.is_ok_and(|response| {
+        let Ok(response) = std::str::from_utf8(&response) else {
+            return false;
+        };
+        let Some((headers, body)) = response.split_once("\r\n\r\n") else {
+            return false;
+        };
+        headers
+            .lines()
+            .next()
+            .is_some_and(|line| line.split_whitespace().nth(1) == Some("200"))
+            && serde_json::from_str::<PlayerHealth>(body).is_ok_and(|health| health.ok)
+    })
+}
+
+#[derive(Deserialize)]
+struct PlayerHealth {
+    ok: bool,
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {

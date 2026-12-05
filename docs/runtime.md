@@ -26,33 +26,22 @@ mkxp-z 只在 RGSS3 执行 `postloadScript`，所以桥接不依赖它：`engine
 
 ## 引擎后端
 
-`src/native/backend.rs` 决定谁来跑这个游戏。它按顺序尝试：
+`game.engine` 指向已安装的引擎可执行文件或发行目录。也可用目录内的 `lgame-engine.json` 明确声明，例如 `{"name":"My Engine","executable":"player","kind":"external"}`。可用的 `kind` 为 `mkxp-z`、`easy-rpg`、`yuzu` 和 `external`。引擎二进制、RTP 和游戏素材由本机提供。
 
-1. `lgame-engine.json`：目录自己声明引擎，其它引擎由此接入而不必改代码。
-2. mkxp-z：目录里有 `mkxp-z.<arch>`、`mkxp-z.universal` 或 `mkxp-z`，且可执行文件签名匹配本机、`stdlib/` 与 `scripts/preload/` 都在。
-3. EasyRPG Player：目录里有 `easyrpg-player`、`EasyRPG` 或 `easyrpg`。
+| 后端 | 游戏输入 | 游玩方式 |
+| --- | --- | --- |
+| mkxp-z | RPG Maker XP、VX、VX Ace | RGSS 桥提供网页画面、按键和场景操作 |
+| EasyRPG Player | 2000/2003 目录，含 `RPG_RT.ldb` 和 `RPG_RT.lmt` | 本机原生窗口，默认把存档写入会话的 `saves/` |
+| yuzu-server | 本机 KiriKiri XP3 目录 | Yuzu Web 播放器负责剧本、画面和声音 |
+| external | 本机文件或目录 | 原生进程。可用 `game.arguments` 配置参数，用单独的 `{game}` 项传入游戏路径 |
 
-`lgame-engine.json` 只有三个字段：
+`GET /api/game/runtime` 返回 `format`、`capabilities`、`player_url`，并为 RGSS 保留版本和脚本字段。无 RGSS 桥的后端仍有启动、状态与关闭接口。需要 Ruby 桥的接口返回明确的能力错误。外部进程建议通过常驻工作台管理，尤其在 Windows 和 macOS 上，进程句柄由该工作台持有。
 
-```json
-{"name": "My Engine", "executable": "player", "kind": "external"}
-```
+### 与 Lilyco WebView 和 Yuzu 联用
 
-`kind` 取 `mkxp-z`、`easy-rpg` 或 `external`。`name` 会出现在 `GET /api/game/runtime` 的 `backend` 字段里。
+复制 [Yuzu 配置](../config/yuzu.example.toml)，填写本机 XP3 目录、`yuzu-server` 和 Yuzu 网页资源路径。用 `LGAME_CONFIG=/path/to/yuzu.toml lgame --native --dashboard` 启动工作台。点击「启动游戏」，待 Yuzu 健康检查通过后，点击「进入 Yuzu 播放器」。
 
-| 后端 | 支持版本 | Ruby 桥 | 场景 / 语义 / 修改器 |
-| --- | --- | --- | --- |
-| mkxp-z | RGSS1、RGSS2、RGSS3 | 有 | 全部可用 |
-| EasyRPG Player | RGSS1、RGSS2 | 无 | 不可用，启动会说明原因 |
-| external | 由引擎自己决定 | 无 | 不可用，启动会说明原因 |
-
-没有桥的引擎照样能被启动、被停止，只是没有可对话的一方。`POST /api/launch` 正常返回快照：`pid` 是真实进程，`scene` 是 `EasyRPG Player (no bridge)` 这样的说明而不是猜出来的场景名，`semantic_version` 为 `0`。之后任何需要桥的调用（`step`、`capture`、`name`、语义动作、修改器、画廊）立即返回 `field: "engine"` 与「This engine has no Lilyco bridge」，不会先等满 `input_timeout_ms` 再说超时。
-
-`POST /api/stop` 对无桥引擎直接用会话记录的 pid 发 `SIGTERM`（40 次 50 ms 轮询后升级到 `SIGKILL`），再回报一次停止前的快照；`GET /api/status` 随后返回「Start the native game first」。`GET /api/game/runtime` 的 `bridged` 字段就是给客户端看的：为 `false` 时 WebUI 的「引擎」页会直接说明哪些能力缺席。
-
-`game.engine` 写成可执行文件路径时，仍然按它所在的目录判断：`mkxp-z.linux.x86_64` 旁边的 `stdlib/` 与 `scripts/preload/` 会让它被认成 mkxp-z 而不是「未知外部程序」。
-
-EasyRPG 只认 RGSS1 和 RGSS2，遇到 VX Ace 的 `Scripts.rvdata2` 会在准备阶段就拒绝，并提示改用 mkxp-z。
+Lilyco WebView 的应用配置把工作台设为 `entry`，把 Yuzu 的回环地址设为 `companion`。桌面可注册 `apps/lilyco-game.toml`，Android 可在「添加应用」的「本机播放器地址」填写同一地址。工作台与播放器各用自己的回环端口，保持浏览器来源和存储独立。若手机使用远端主机，需要给两条端口都配置受控转发。当前由一个 `LGAME_CONFIG` 配置一个游戏，会话目录和监听端口需各自独立。
 
 ## 导出游戏数据和接口
 

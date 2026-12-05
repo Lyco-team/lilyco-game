@@ -43,12 +43,12 @@
       </div>
       <div class="nav-items" role="tablist">
         <button class="nav-item" data-view="console" role="tab" aria-selected="true"><svg><use href="#i-console"/></svg><span>控制台</span></button>
-        <button class="nav-item" data-view="autoplay" role="tab" aria-selected="false"><svg><use href="#i-auto"/></svg><span>自动探索</span></button>
-        <button class="nav-item" data-view="world" role="tab" aria-selected="false"><svg><use href="#i-world"/></svg><span>世界</span></button>
+        <button class="nav-item" data-view="autoplay" data-bridge-only role="tab" aria-selected="false"><svg><use href="#i-auto"/></svg><span>自动探索</span></button>
+        <button class="nav-item" data-view="world" data-bridge-only role="tab" aria-selected="false"><svg><use href="#i-world"/></svg><span>世界</span></button>
         <button class="nav-item" data-view="data" role="tab" aria-selected="false"><svg><use href="#i-data"/></svg><span>数据库</span></button>
         <button class="nav-item" data-view="assets" role="tab" aria-selected="false"><svg><use href="#i-assets"/></svg><span>素材</span></button>
-        <button class="nav-item" data-view="gallery" role="tab" aria-selected="false"><svg><use href="#i-gallery"/></svg><span>回想</span></button>
-        <button class="nav-item" data-view="trainer" role="tab" aria-selected="false"><svg><use href="#i-trainer"/></svg><span>修改器</span></button>
+        <button class="nav-item" data-view="gallery" data-bridge-only role="tab" aria-selected="false"><svg><use href="#i-gallery"/></svg><span>回想</span></button>
+        <button class="nav-item" data-view="trainer" data-bridge-only role="tab" aria-selected="false"><svg><use href="#i-trainer"/></svg><span>修改器</span></button>
         <button class="nav-item" data-view="engine" role="tab" aria-selected="false"><svg><use href="#i-engine"/></svg><span>引擎</span></button>
         <button class="nav-item" data-view="api" role="tab" aria-selected="false"><svg><use href="#i-api"/></svg><span>API</span></button>
       </div>
@@ -82,16 +82,21 @@
         <div class="grid console-grid">
           <article class="card hero span-2">
             <div class="card-head">
-              <div><h2>原生游戏</h2><p class="sub"><span id="game-runtime-inline">__GAME_RUNTIME__</span> · <code>/api/status</code> <code>/api/game/observe</code></p></div>
+              <div><h2>原生游戏</h2><p class="sub"><span id="game-runtime-inline">__GAME_RUNTIME__</span> · <code>/api/status</code> <code data-bridge-only>/api/game/observe</code></p></div>
               <div class="btn-row">
                 <button class="btn primary" data-operation="launch"><svg><use href="#i-play"/></svg>启动游戏</button>
                 <button class="btn danger" data-operation="stop"><svg><use href="#i-stop"/></svg>关闭</button>
-                <button class="btn" data-operation="capture"><svg><use href="#i-camera"/></svg>抓取画面</button>
+                <button class="btn" data-operation="capture" data-bridge-only><svg><use href="#i-camera"/></svg>抓取画面</button>
               </div>
             </div>
           </article>
 
-          <article class="card frame-card">
+          <article class="card span-2" id="native-window-note" hidden>
+            <p id="native-window-status"></p>
+            <a class="btn primary" id="open-engine-player" hidden>进入 Yuzu 播放器</a>
+          </article>
+
+          <article class="card frame-card" data-bridge-only>
             <div class="card-head">
               <div><h2>实时画面</h2><p class="sub"><code>MJPEG</code></p></div>
               <div class="btn-row">
@@ -103,7 +108,7 @@
             <p class="meta" id="frame-meta"></p>
           </article>
 
-          <article class="card pad-card">
+          <article class="card pad-card" data-bridge-only>
             <div class="card-head">
               <div><h2>手柄</h2><p class="play-device" id="play-device" role="status">方向键 · 确定 · 返回</p></div>
             </div>
@@ -127,11 +132,11 @@
           <article class="card span-2" aria-label="游戏状态">
             <dl class="stats">
               <div class="stat"><dt>场景</dt><dd id="scene">—</dd></div>
-              <div class="stat"><dt>地图</dt><dd id="map">—</dd></div>
-              <div class="stat"><dt>坐标</dt><dd id="position">—</dd></div>
-              <div class="stat"><dt>朝向</dt><dd id="facing">—</dd></div>
+              <div class="stat" data-bridge-only><dt>地图</dt><dd id="map">—</dd></div>
+              <div class="stat" data-bridge-only><dt>坐标</dt><dd id="position">—</dd></div>
+              <div class="stat" data-bridge-only><dt>朝向</dt><dd id="facing">—</dd></div>
               <div class="stat"><dt>进程</dt><dd id="pid">—</dd></div>
-              <div class="stat"><dt>界面</dt><dd id="ui-flags">—</dd></div>
+              <div class="stat" data-bridge-only><dt>界面</dt><dd id="ui-flags">—</dd></div>
             </dl>
           </article>
 
@@ -149,7 +154,7 @@
             <ul class="choice-list" id="dialogue-choices"></ul>
           </article>
 
-          <article class="card span-2">
+          <article class="card span-2" data-bridge-only>
             <div class="card-head">
               <div><h2>可用操作</h2><p class="sub"><code>POST /api/game/act</code> · 窗口分页 <code>/api/game/window</code></p></div>
             </div>
