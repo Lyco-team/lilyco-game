@@ -1,3 +1,4 @@
+mod backend;
 mod data;
 mod dump;
 mod engine;
@@ -7,6 +8,7 @@ mod package;
 mod platform;
 mod play;
 mod semantic;
+mod trainer;
 mod web;
 
 use std::{
@@ -50,6 +52,7 @@ impl SafetyPolicy for NativePolicy {
                     | "native-name"
                     | "game-act"
                     | "game-dump"
+                    | "game-trainer"
             )
         {
             return GateDecision::Allow;
@@ -66,7 +69,13 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Err("lgame requires a loopback Rapid listener".into());
     }
     let engine = Engine::new(settings)?;
-    let catalog = Catalog::new(&engine.catalog_root()?)?;
+    let bridged = engine.backend()?.bridged();
+    let rtp = if bridged {
+        engine.rtp_root().ok()
+    } else {
+        None
+    };
+    let catalog = Catalog::with_rtp(&engine.catalog_root()?, rtp.as_deref())?;
     let state_dir = engine.session().to_path_buf();
     let database = state_dir.join("runs.sqlite3");
     let mut rapid = rapid;
@@ -76,11 +85,15 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         .any(|arg| matches!(arg.as_str(), "--dashboard" | "--http"));
     let runtime = tokio::runtime::Runtime::new()?;
     let feed = runtime.block_on(async {
-        dashboard
+        (dashboard && bridged)
             .then(|| live::Live::start(engine.clone()))
             .transpose()
     })?;
     let schema = Arc::new(OnceLock::new());
+    let title = engine.title();
+    let rgss = engine
+        .quick_version()
+        .map(|version| version.label().to_string());
     let api = operations(engine, catalog.clone(), database, schema.clone())?;
     let token = Uuid::new_v4().simple().to_string();
     let application = runtime.block_on(api.connect(&rapid))?;
@@ -89,7 +102,17 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         .set(openapi)
         .map_err(|_| "game OpenAPI already initialized")?;
     let application = application
-        .map_router(|router| web::attach(router, catalog, token.clone(), &state_dir, feed.clone()))
+        .map_router(|router| {
+            web::attach(
+                router,
+                catalog,
+                token.clone(),
+                &title,
+                &rgss.clone().unwrap_or_default(),
+                &state_dir,
+                feed.clone(),
+            )
+        })
         .with_credentials(local_headers(&token)?);
 
     if dashboard {
@@ -137,7 +160,17 @@ fn settings_path() -> Result<PathBuf, Box<dyn Error>> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("set LGAME_CONFIG to the path of the local game configuration")?;
-    Ok(root.join("lilyco-game/blacksouls.toml"))
+    let root = root.join("lilyco-game");
+    let default = root.join("game.toml");
+    if default.exists() {
+        return Ok(default);
+    }
+    // Older installations used a title-specific file name; keep reading it when present.
+    let legacy = root.join("blacksouls.toml");
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(default)
 }
 
 fn local_headers(token: &str) -> Result<HeaderMap, axum::http::header::InvalidHeaderValue> {
@@ -163,6 +196,10 @@ async fn blocking<T: Send + 'static>(
                 Failure::Timeout(_) => ("session", "Native engine timed out"),
                 Failure::Exited(_) => ("session", "Native engine exited"),
                 Failure::Config(reason) => ("input", reason),
+                Failure::Bridgeless => (
+                    "engine",
+                    "This engine has no Lilyco bridge, so the game cannot be driven over the API",
+                ),
                 Failure::Game(reason) if reason == "The name is too long for this game" => {
                     ("name", "The name is too long for the current game screen")
                 }
@@ -273,6 +310,18 @@ fn add_actions(api: &mut RapidApp, engine: Engine, database: &Path) -> Result<()
         move || {
             let action = action.clone();
             blocking(move || action.status())
+        },
+    )?;
+    let runtime = engine.clone();
+    api.get(
+        Operation::new(
+            "game-runtime",
+            "Read the RGSS generation of the configured game and the script, data and archive names it uses",
+        ),
+        "/api/game/runtime",
+        move || {
+            let runtime = runtime.clone();
+            blocking(move || runtime.runtime())
         },
     )?;
     let action = engine.clone();
@@ -386,9 +435,46 @@ fn add_semantic_actions(api: &mut RapidApp, engine: Engine) -> Result<(), Box<dy
             blocking(move || semantic::event(&events, input))
         },
     )?;
+    let reporter = engine.clone();
+    let gallery = engine.clone();
+    let searcher = engine.clone();
     api.get_query(Operation::new("game-engine-api", "Search the live RGSS method index, including custom game scripts; returns signatures and script locations"), "/api/game/engine-api", move |input: semantic::CatalogQuery| {
-        let engine = engine.clone();
-        blocking(move || semantic::catalog(&engine, input))
+        let searcher = searcher.clone();
+        blocking(move || semantic::catalog(&searcher, input))
     })?;
+    let changer = engine.clone();
+    api.post_json(
+        Operation::new(
+            "game-trainer",
+            "Change the running game: switches, variables, gold, items, actors, teleport, common events, recollection unlocks, Ruby evaluation and saves",
+        ),
+        "/api/game/trainer",
+        move |input: trainer::Action| {
+            let changer = changer.clone();
+            blocking(move || trainer::apply(&changer, input))
+        },
+    )?;
+    api.get_query(
+        Operation::new(
+            "game-trainer-report",
+            "Read the recollection rooms, the switches that gate them, party state and the last Ruby result",
+        ),
+        "/api/game/trainer",
+        move |input: trainer::ReportQuery| {
+            let reporter = reporter.clone();
+            blocking(move || trainer::report(&reporter, input))
+        },
+    )?;
+    api.get_query(
+        Operation::new(
+            "game-gallery",
+            "Read a recollection gallery: every switch-gated entry of the recollection map with the pictures its common event shows",
+        ),
+        "/api/game/gallery",
+        move |input: trainer::GalleryQuery| {
+            let gallery = gallery.clone();
+            blocking(move || trainer::gallery(&gallery, input))
+        },
+    )?;
     Ok(())
 }

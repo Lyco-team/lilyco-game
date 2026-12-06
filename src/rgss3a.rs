@@ -109,6 +109,11 @@ impl Archive {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -279,7 +284,9 @@ fn decrypt_in_place(buf: &mut [u8], magic: &mut u32) {
     }
 }
 
+/// 只在测试里造归档。lib target 的测试不用它，所以允许它在那边空着。
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn write_test_archive(path: &Path, name: &str, data: &[u8]) {
     let init = 0x6343_u32;
     let index_key = init.wrapping_mul(9).wrapping_add(3);

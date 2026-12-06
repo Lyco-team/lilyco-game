@@ -1,7 +1,7 @@
 # Postload extension for the live RGSS3 interpreter.
-module LilycoBlackSouls
+module LilycoGame
   module Semantic
-    DIRECTIONS = LilycoBlackSouls::DIRECTIONS
+    DIRECTIONS = LilycoGame::DIRECTIONS
     OFFSETS = { 2 => [0, 1], 4 => [-1, 0], 6 => [1, 0], 8 => [0, -1] }.freeze
     MENU_LIMIT = 256
     EVENT_RADIUS = 8
@@ -13,11 +13,11 @@ module LilycoBlackSouls
     module_function
 
     def observation
-      scene = SceneManager.scene
+      scene = LilycoCompat.scene
       active = windows(scene)
       commands = controls(scene, active).map(&:first)
       {
-        'state' => LilycoBlackSouls.snapshot,
+        'state' => LilycoGame.snapshot,
         'actions' => actions(scene, active, commands),
         'windows' => observed_windows(scene, active),
         'controls' => commands,
@@ -42,21 +42,21 @@ module LilycoBlackSouls
       result << 'invoke' unless commands.empty?
       result.concat(%w[select cancel]) if file_scene?(scene)
       result << 'set_number' if active.any? { |_key, window| number_state(window) }
-      result << 'enter_text' if scene.is_a?(Scene_Name) && scene.instance_variable_get(:@edit_window)
+      result << 'enter_text' if LilycoCompat.kind?(scene, :Scene_Name) && scene.instance_variable_get(:@edit_window)
       result
     end
 
     def act(action)
-      scene = SceneManager.scene
+      scene = LilycoCompat.scene
       error = case action.fetch('action')
       when 'move' then move(scene, action['direction'])
-      when 'hold_move' then LilycoBlackSouls.hold_move(scene, action['direction'])
+      when 'hold_move' then LilycoGame.hold_move(scene, action['direction'])
       when 'interact' then interact(scene, action['event_id'])
       when 'open_menu' then open_menu(scene)
       when 'advance_dialogue' then advance_dialogue
       when 'invoke' then invoke(scene, action['control'])
       when 'select', 'cancel', 'set_number', 'focus' then file_scene?(scene) ? use_files(scene, action) : use_window(scene, action)
-      when 'enter_text' then LilycoBlackSouls.submit_name(action['text'])
+      when 'enter_text' then LilycoGame.submit_name(action['text'])
       else 'Unknown semantic action'
       end
       result(error)
@@ -74,8 +74,8 @@ module LilycoBlackSouls
     end
 
     def map_input_ready?(scene)
-      scene.is_a?(Scene_Map) && $game_player && $game_map &&
-        !$game_map.interpreter.running? && !($game_message && $game_message.busy?)
+      LilycoCompat.kind?(scene, :Scene_Map) && $game_player && $game_map &&
+        !$game_map.interpreter.running? && !LilycoCompat.message_busy?
     end
 
     def move(scene, direction)
@@ -156,13 +156,13 @@ module LilycoBlackSouls
     end
 
     def dialogue_state
-      return unless $game_message&.busy?
-      { 'text' => $game_message.all_text, 'choices' => $game_message.choices,
+      return unless LilycoCompat.message_busy?
+      { 'text' => LilycoCompat.message_text, 'choices' => LilycoCompat.message_choices,
         'can_advance' => !!dialogue_ready? }
     end
 
     def battle_state(scene)
-      return unless scene.is_a?(Scene_Battle) && defined?(BattleManager)
+      return unless LilycoCompat.kind?(scene, :Scene_Battle) && defined?(BattleManager)
       log = scene.instance_variable_get(:@log_window)&.instance_variable_get(:@lines)
       { 'phase' => BattleManager.instance_variable_get(:@phase)&.to_s,
         'actor_id' => BattleManager.actor&.id, 'log' => Array(log).last(12).map(&:to_s) }
@@ -175,7 +175,7 @@ module LilycoBlackSouls
     end
 
     def file_scene?(scene)
-      (scene.is_a?(Scene_Save) || scene.is_a?(Scene_Load)) &&
+      (LilycoCompat.kind?(scene, :Scene_Save) || LilycoCompat.kind?(scene, :Scene_Load)) &&
         scene.instance_variable_get(:@savefile_windows).is_a?(Array)
     end
 
@@ -187,7 +187,7 @@ module LilycoBlackSouls
 
     def file_state(scene, offset = 0)
       slots = scene.instance_variable_get(:@savefile_windows)
-      saving = scene.is_a?(Scene_Save)
+      saving = LilycoCompat.kind?(scene, :Scene_Save)
       options = (offset...[offset + MENU_LIMIT, slots.size].min).map { |index| file_option(saving, index) }
       { 'id' => "files:#{scene.object_id}", 'kind' => scene.class.name,
         'selected' => scene.instance_variable_get(:@index), 'can_select' => true,
@@ -212,10 +212,10 @@ module LilycoBlackSouls
       end
       return 'The file screen requires a slot selection' unless action['action'] == 'select'
       index = action['option'][/\Aslot:(\d+):/, 1]&.to_i
-      item = file_option(scene.is_a?(Scene_Save), index) if index && index < state.fetch('total')
+      item = file_option(LilycoCompat.kind?(scene, :Scene_Save), index) if index && index < state.fetch('total')
       item = nil if item && item['id'] != action['option']
       return 'That save slot is no longer available' unless item && item['enabled']
-      if scene.is_a?(Scene_Save) && item['code'] == 'saved' && !action['overwrite']
+      if LilycoCompat.kind?(scene, :Scene_Save) && item['code'] == 'saved' && !action['overwrite']
         return 'An occupied slot requires explicit overwrite permission'
       end
       scene.instance_variable_set(:@index, item.fetch('index'))
@@ -236,12 +236,18 @@ module LilycoBlackSouls
       owner.instance_variables.flat_map do |name|
         key = name.to_s.delete_prefix('@')
         value = owner.instance_variable_get(name)
-        case value
-        when Window_Selectable then [[key, value]]
-        when Window_Message then depth.zero? ? windows_in(value, depth + 1) : []
-        when Array
-          value.first(MENU_LIMIT).filter_map.with_index { |window, index| ["#{key}.#{index}", window] if window.is_a?(Window_Selectable) }
-        else numeric_prompt?(value) ? [[key, value]] : []
+        if LilycoCompat.kind?(value, :Window_Selectable)
+          [[key, value]]
+        elsif LilycoCompat.kind?(value, :Window_Message)
+          depth.zero? ? windows_in(value, depth + 1) : []
+        elsif value.is_a?(Array)
+          value.first(MENU_LIMIT).filter_map.with_index do |window, index|
+            ["#{key}.#{index}", window] if LilycoCompat.kind?(window, :Window_Selectable)
+          end
+        elsif numeric_prompt?(value)
+          [[key, value]]
+        else
+          []
         end
       end
     end
@@ -270,13 +276,13 @@ module LilycoBlackSouls
       end
       enemies = window.instance_variable_get(:@enemies)
       return enemies[index] if enemies.is_a?(Array)
-      if defined?(Window_BattleEnemy) && window.is_a?(Window_BattleEnemy)
+      if LilycoCompat.kind?(window, :Window_BattleEnemy)
         return $game_troop.alive_members[index]
       end
-      if window.is_a?(Window_MenuStatus)
+      if LilycoCompat.kind?(window, :Window_MenuStatus)
         return $game_party.members[index]
       end
-      if defined?(Window_BattleActor) && window.is_a?(Window_BattleActor)
+      if LilycoCompat.kind?(window, :Window_BattleActor)
         return $game_party.battle_members[index]
       end
       nil
@@ -297,7 +303,7 @@ module LilycoBlackSouls
         id = nil unless id.is_a?(Integer)
         return [nil, item.name.to_s, widget_item_enabled?(window, item), id]
       end
-      text = $game_message.choices[index] if window.is_a?(Window_ChoiceList)
+      text = LilycoCompat.message_choices[index] if LilycoCompat.kind?(window, :Window_ChoiceList)
       [nil, text || (index + 1).to_s, true, nil]
     end
 
@@ -327,7 +333,7 @@ module LilycoBlackSouls
     end
 
     def window_page(query)
-      scene = SceneManager.scene
+      scene = LilycoCompat.scene
       key, offset = query.values_at('window', 'offset')
       offset = offset.to_i
       return file_state(scene, offset) if file_scene?(scene) && key == "files:#{scene.object_id}"
@@ -340,7 +346,7 @@ module LilycoBlackSouls
         { 'minimum' => 0, 'maximum' => 100, 'value' => Audio.public_send(reader) }
       elsif storage_window?(window)
         storage_quantity(window)
-      elsif defined?(Window_ShopNumber) && window.is_a?(Window_ShopNumber)
+      elsif LilycoCompat.kind?(window, :Window_ShopNumber)
         { 'minimum' => 1, 'maximum' => window.instance_variable_get(:@max),
           'value' => window.instance_variable_get(:@number) }
       elsif numeric_prompt?(window)
@@ -386,7 +392,7 @@ module LilycoBlackSouls
     end
 
     def route(query)
-      raise ArgumentError, 'Open a map before planning a route' unless SceneManager.scene.is_a?(Scene_Map)
+      raise ArgumentError, 'Open a map before planning a route' unless LilycoCompat.kind?(LilycoCompat.scene, :Scene_Map)
       start = [$game_player.x, $game_player.y]
       goal = [query.fetch('x').to_i, query.fetch('y').to_i]
       raise ArgumentError, 'Tile outside the current map' unless $game_map.valid?(*goal)
@@ -416,7 +422,7 @@ module LilycoBlackSouls
     end
 
     def world(scene)
-      return unless scene.is_a?(Scene_Map) && $game_player && $game_map
+      return unless LilycoCompat.kind?(scene, :Scene_Map) && $game_player && $game_map
       events = $game_map.events.values.filter_map do |event|
         next unless active_event?(event)
         dx = $game_map.distance_x_from(event.x, $game_player.x) if $game_map.respond_to?(:distance_x_from)
@@ -433,8 +439,8 @@ module LilycoBlackSouls
         'running_event' => $game_map.interpreter.running?,
         'event_id' => ($game_map.interpreter.event_id if $game_map.interpreter.running?),
         'events' => events.sort_by { |event| [event['distance'], event['id']] },
-        'message' => $game_message&.all_text.to_s,
-        'choices' => $game_message&.choices || [] }
+        'message' => LilycoCompat.message_text,
+        'choices' => LilycoCompat.message_choices }
     end
 
     def event_commands(query)
@@ -556,8 +562,8 @@ module LilycoDialoguePause
     return if defined?(M_SKIP) && M_SKIP.respond_to?(:seal) && M_SKIP.seal
     self.pause = true
     wait(defined?(M_SKIP::WAIT) ? M_SKIP::WAIT : 10)
-    LilycoBlackSouls::Semantic.with_dialogue(self) do
-      Fiber.yield until LilycoBlackSouls::Semantic.take_dialogue(self) ||
+    LilycoGame::Semantic.with_dialogue(self) do
+      Fiber.yield until LilycoGame::Semantic.take_dialogue(self) ||
         Input.trigger?(:B) || Input.trigger?(:C) || (defined?(M_SKIP) && M_SKIP.respond_to?(:seal) && M_SKIP.seal)
     end
     if respond_to?(:finish_pause, true)
@@ -568,4 +574,4 @@ module LilycoDialoguePause
   end
 end
 
-Window_Message.prepend(LilycoDialoguePause)
+LilycoCompat.hook('dialogue pause') { Window_Message.prepend(LilycoDialoguePause) }

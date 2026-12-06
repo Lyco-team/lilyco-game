@@ -1,9 +1,10 @@
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Arc,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -13,16 +14,20 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    model::{Key, Settings, Snapshot, Step},
-    package,
-    platform::{self, Runtime},
+    backend::{Backend, Prepared},
+    model::{Capabilities, Key, Runtime, SceneUi, Settings, Snapshot, Step},
+    package, platform,
 };
+use crate::rgss::Version;
 
 const HOOK: &str = include_str!("../../engine/bridge.rb");
 const SEMANTIC: &str = include_str!("../../engine/semantic.rb");
 const SCENE_CONTROLS: &str = include_str!("../../engine/scene_controls.rb");
 const LIVE_HOOK: &str = include_str!("../../engine/live.rb");
 const LEASE: &str = include_str!("../../engine/lease.rb");
+const COMPAT: &str = include_str!("../../engine/compat.rb");
+const BOOTSTRAP: &str = include_str!("../../engine/bootstrap.rb");
+const TRAINER: &str = include_str!("../../engine/trainer.rb");
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +38,9 @@ pub enum Failure {
     Busy,
     #[error("Invalid setting: {0}")]
     Config(&'static str),
+    /// The engine has no Ruby bridge, so this call has no one to answer it.
+    #[error("This engine has no Lilyco bridge")]
+    Bridgeless,
     #[error("Game rejected the operation: {0}")]
     Game(String),
     #[error("Native engine timed out. See {0}")]
@@ -50,7 +58,7 @@ pub enum Failure {
 }
 
 #[derive(Clone)]
-pub struct Engine(Arc<Settings>);
+pub struct Engine(Arc<Settings>, Arc<Mutex<Option<Child>>>);
 
 #[derive(Deserialize)]
 struct Reply {
@@ -88,11 +96,22 @@ impl Engine {
         } else {
             platform::private_directory(session)?;
         }
-        Ok(Self(Arc::new(settings)))
+        Ok(Self(Arc::new(settings), Arc::default()))
     }
 
     pub fn session(&self) -> &Path {
         &self.0.session
+    }
+
+    /// Human-readable name of the configured game, for the dashboard header and page title.
+    pub fn title(&self) -> String {
+        self.0
+            .game
+            .source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Game".into())
     }
 
     pub fn max_steps(&self) -> u8 {
@@ -100,14 +119,81 @@ impl Engine {
     }
 
     pub fn catalog_root(&self) -> Result<PathBuf, Failure> {
+        if !self.bridged()? {
+            let catalog = self.session().join("empty-catalog");
+            fs::create_dir_all(catalog.join("Data"))?;
+            return Ok(catalog);
+        }
         let source = fs::canonicalize(&self.0.game.source)?;
-        if source.join(package::SCRIPTS).is_file() && package::archive(&source)?.is_none() {
+        if Version::detect(&source).is_some() && package::archive(&source)?.is_none() {
             return Ok(source);
         }
         let _guard = self.lock()?;
         let game = self.session().join("game");
         package::prepare(&source, &game)?;
         Ok(game)
+    }
+
+    /// The runtime package the game borrows shared art and audio from, when one
+    /// is configured and reachable.
+    pub fn rtp_root(&self) -> Result<PathBuf, Failure> {
+        let path = self
+            .0
+            .game
+            .rtp
+            .as_deref()
+            .ok_or(Failure::Config("set game.rtp for mkxp-z"))?;
+        Ok(fs::canonicalize(path)?)
+    }
+
+    pub fn runtime(&self) -> Result<Runtime, Failure> {
+        let backend = self.backend()?;
+        let bridged = backend.bridged();
+        let player = backend.player_port(self.0.game.web_player.as_ref())?;
+        let version = bridged.then(|| self.version()).transpose()?;
+        Ok(Runtime {
+            backend: backend.label().to_owned(),
+            format: backend.format(),
+            bridged,
+            capabilities: Capabilities {
+                native_window: player.is_none(),
+                web_video: bridged || player.is_some(),
+                web_audio: player.is_some(),
+                web_input: bridged || player.is_some(),
+                semantic: bridged,
+            },
+            player_url: player.map(|port| format!("http://127.0.0.1:{port}/")),
+            engine: version.map_or_else(
+                || backend.label().to_owned(),
+                |value| value.label().to_owned(),
+            ),
+            version: version.map(Version::number),
+            library: version.map(|value| value.engine_library().to_owned()),
+            scripts: version.map(|value| value.scripts().to_owned()),
+            data_extension: version.map(|value| value.data_extension().to_owned()),
+            archive_extension: version.map(|value| value.archive_extension().to_owned()),
+        })
+    }
+
+    /// The engine distribution that will run this game.
+    pub fn backend(&self) -> Result<Backend, Failure> {
+        Backend::discover(&self.0.game.engine)
+    }
+
+    pub fn version(&self) -> Result<Version, Failure> {
+        let root = self.catalog_root()?;
+        Version::detect(&root).ok_or(Failure::Config(
+            "expected Data/Scripts.rxdata, Data/Scripts.rvdata or Data/Scripts.rvdata2",
+        ))
+    }
+
+    /// The RGSS generation, resolved without preparing the game folder, for the
+    /// page header and the status line. Falls back to what the data files say.
+    pub fn quick_version(&self) -> Option<Version> {
+        let source = fs::canonicalize(&self.0.game.source).ok()?;
+        Version::detect(&source).or_else(|| {
+            Version::detect(&self.session().join("game")).or_else(|| Version::detect_data(&source))
+        })
     }
 
     pub fn lock(&self) -> Result<File, Failure> {
@@ -125,13 +211,16 @@ impl Engine {
     }
 
     pub fn status(&self) -> Result<Snapshot, Failure> {
-        let state: Snapshot =
-            read_json(&self.session().join("state.json")).map_err(|error| match error {
-                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-                    Failure::NotRunning
-                }
-                error => error,
-            })?;
+        if !self.bridged()? {
+            return self.external_status();
+        }
+        let state: Snapshot = match read_json(&self.session().join("state.json")) {
+            Ok(state) => state,
+            Err(Failure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(Failure::NotRunning);
+            }
+            Err(error) => return Err(error),
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -154,8 +243,8 @@ impl Engine {
                 return Err(Failure::Timeout(self.session().join("engine.log")));
             }
         }
-        let executable = self.prepare()?;
-        self.spawn(&executable)
+        let prepared = self.prepare()?;
+        self.spawn(&prepared)
     }
 
     pub fn step(&self, input: Step) -> Result<Snapshot, Failure> {
@@ -169,11 +258,90 @@ impl Engine {
 
     pub fn stop(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
-        self.request("quit", 1)
+        if !self.backend()?.bridged() {
+            return self.terminate();
+        }
+        match self.request("quit", 1) {
+            Err(Failure::NotRunning) => self.terminate(),
+            result => result,
+        }
+    }
+
+    /// Ends an engine that has no bridge to ask politely.
+    ///
+    /// Backends without Ruby never write `state.json`, so `quit` cannot reach
+    /// them; the pid recorded at launch is the only handle left.
+    fn terminate(&self) -> Result<Snapshot, Failure> {
+        let pid: u32 =
+            read_json(&self.session().join("pid.json")).map_err(|error| match error {
+                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Failure::NotRunning
+                }
+                error => error,
+            })?;
+        if !self.is_managed(pid) {
+            return Err(Failure::NotRunning);
+        }
+        if !self.stop_child(pid)? {
+            platform::terminate(pid)?;
+        }
+        match fs::remove_file(self.session().join("pid.json")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.external_snapshot(pid)
+    }
+
+    /// The only thing known about an engine without a bridge: it is running,
+    /// under this pid, and it is this backend.
+    fn external_status(&self) -> Result<Snapshot, Failure> {
+        let pid: u32 =
+            read_json(&self.session().join("pid.json")).map_err(|error| match error {
+                Failure::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Failure::NotRunning
+                }
+                error => error,
+            })?;
+        if !self.is_managed(pid) {
+            return Err(Failure::NotRunning);
+        }
+        self.external_snapshot(pid)
+    }
+
+    fn external_snapshot(&self, pid: u32) -> Result<Snapshot, Failure> {
+        let backend = self.backend()?;
+        let label = backend.label();
+        let detail = if backend
+            .player_port(self.0.game.web_player.as_ref())?
+            .is_some()
+        {
+            "web player"
+        } else {
+            "native window"
+        };
+        Ok(Snapshot {
+            pid,
+            semantic_version: 0,
+            // A scene name would be a guess: nothing in a bridgeless engine
+            // reports one. Say what is actually known instead.
+            scene: format!("{label} ({detail})"),
+            player: None,
+            ui: SceneUi {
+                busy: false,
+                choice: false,
+                time_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_millis() as u64,
+                name_limit: None,
+            },
+        })
     }
 
     pub fn capture(&self) -> Result<Snapshot, Failure> {
         let _guard = self.lock()?;
+        self.require_bridge()?;
         self.request("capture", 1)
     }
 
@@ -185,10 +353,21 @@ impl Engine {
             ));
         }
         let _guard = self.lock()?;
+        self.require_bridge()?;
         self.transmit(json!({"key": "name", "text": name}))
     }
 
+    /// Whether the configured engine carries the Ruby bridge.
+    fn bridged(&self) -> Result<bool, Failure> {
+        Ok(self.backend()?.bridged())
+    }
+
     fn is_managed(&self, pid: u32) -> bool {
+        if let Ok(mut tracked) = self.1.lock() {
+            if let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) {
+                return child.try_wait().is_ok_and(|result| result.is_none());
+            }
+        }
         let lock = platform::private_file()
             .read(true)
             .write(true)
@@ -203,7 +382,21 @@ impl Engine {
     }
 
     fn send(&self, key: Key, frames: u8) -> Result<Snapshot, Failure> {
+        self.require_bridge()?;
         self.request(key, frames)
+    }
+
+    /// Refuses a bridged-only call on an engine that cannot answer it, before
+    /// anything is written to the session.
+    ///
+    /// Waiting for a reply that no one will write would burn `input_timeout_ms`
+    /// and report a timeout, which says nothing about the real cause.
+    fn require_bridge(&self) -> Result<(), Failure> {
+        if self.backend()?.bridged() {
+            Ok(())
+        } else {
+            Err(Failure::Bridgeless)
+        }
     }
 
     pub fn semantic<R: DeserializeOwned>(
@@ -221,6 +414,7 @@ impl Engine {
         key: &str,
         payload: impl Serialize,
     ) -> Result<R, Failure> {
+        self.require_bridge()?;
         if self.status()?.semantic_version < 3 {
             return Err(Failure::Config(
                 "restart the managed game to load its semantic bridge",
@@ -274,56 +468,55 @@ impl Engine {
         Err(Failure::Timeout(self.session().join("engine.log")))
     }
 
-    fn prepare(&self) -> Result<PathBuf, Failure> {
+    fn prepare(&self) -> Result<Prepared, Failure> {
         let source = fs::canonicalize(&self.0.game.source)?;
-        let runtime = Runtime::discover(&self.0.game.engine)?;
-        let game = self.session().join("game");
-        package::prepare(&source, &game)?;
-        for name in ["stdlib", "scripts"] {
-            let destination = self.session().join(name);
-            if !destination.exists() {
-                let stage = tempfile::Builder::new()
-                    .prefix(".runtime-")
-                    .tempdir_in(self.session())?;
-                let tree = stage.path().join(name);
-                package::copy_tree(&runtime.resources.join(name), &tree)?;
-                fs::rename(tree, destination)?;
+        let backend = self.backend()?;
+        let prepared = if backend.bridged() {
+            backend.player_port(self.0.game.web_player.as_ref())?;
+            if self.0.game.arguments.is_some() {
+                return Err(Failure::Config(
+                    "game.arguments is only available for external engines",
+                ));
             }
+            self.prepare_rgss(&backend, &source)?
+        } else {
+            backend.external(
+                &source,
+                self.session(),
+                self.0.game.arguments.as_deref(),
+                self.0.game.web_player.as_ref(),
+            )?
+        };
+        self.clear_status()?;
+        Ok(prepared)
+    }
+
+    fn prepare_rgss(&self, backend: &Backend, source: &Path) -> Result<Prepared, Failure> {
+        let game = self.session().join("game");
+        let version = package::prepare(source, &game)?;
+        for (name, body) in [
+            ("lease.rb", LEASE),
+            ("compat.rb", COMPAT),
+            ("bridge.rb", HOOK),
+            ("semantic.rb", SEMANTIC),
+            ("scene_controls.rb", SCENE_CONTROLS),
+            ("trainer.rb", TRAINER),
+            ("live.rb", LIVE_HOOK),
+            ("bootstrap.rb", BOOTSTRAP),
+        ] {
+            fs::write(self.session().join(name), body)?;
         }
-        let lease = self.session().join("lease.rb");
-        fs::write(&lease, LEASE)?;
-        let bridge = self.session().join("bridge.rb");
-        fs::write(&bridge, HOOK)?;
-        let semantic = self.session().join("semantic.rb");
-        fs::write(&semantic, SEMANTIC)?;
-        let controls = self.session().join("scene_controls.rb");
-        fs::write(&controls, SCENE_CONTROLS)?;
-        let live = self.session().join("live.rb");
-        fs::write(&live, LIVE_HOOK)?;
-        let mut preload = vec![lease];
-        preload.extend(
-            ["ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb"]
-                .map(|name| runtime.resources.join("scripts/preload").join(name)),
-        );
-        let rtp = fs::canonicalize(&self.0.game.rtp)?;
-        let app = self.data_path_app()?;
-        let preload = preload
-            .iter()
-            .map(|path| platform::runtime_path(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        let postload = [bridge, semantic, controls, live]
-            .iter()
-            .map(|path| platform::runtime_path(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        write_json(
-            &self.session().join("mkxp.json"),
-            &json!({
-                "gameFolder": platform::runtime_path(&game)?, "rgssVersion": 3,
-                "renderer": 2, "RTP": [platform::runtime_path(&rtp)?],
-                "preloadScript": preload, "postloadScript": postload,
-                "dataPathOrg": "Lilyco", "dataPathApp": app
-            }),
-        )?;
+        let rtp = self.rtp_root()?;
+        backend.configure(self.session(), &game, version, &rtp, &self.data_path_app()?)?;
+        Ok(Prepared {
+            executable: backend.install(self.session())?,
+            arguments: Vec::new(),
+            bridged: true,
+            player_port: None,
+        })
+    }
+
+    fn clear_status(&self) -> Result<(), Failure> {
         for name in [
             "state.json",
             "request.json",
@@ -339,18 +532,20 @@ impl Engine {
                 Err(error) => return Err(error.into()),
             }
         }
-        runtime.install(self.session())
+        Ok(())
     }
 
+    /// Stable per-game folder name under the mkxp-z save root.
+    ///
+    /// mkxp-z stores save data in `<data dir>/<dataPathOrg>/<dataPathApp>`, so the name has to be
+    /// stable across launches of the same game and unique across different games on one machine.
+    /// It is derived from the game's own directory name instead of being tied to one title.
     fn data_path_app(&self) -> Result<String, Failure> {
-        if cfg!(target_os = "linux") {
-            return Ok("BlackSouls".into());
-        }
         let path = self.session().join("runtime-id.json");
         match read_json(&path) {
             Ok(id) => Ok(id),
             Err(Failure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                let id = format!("lgame-{}", Uuid::new_v4().simple());
+                let id = format!("{}-{}", self.game_slug(), Uuid::new_v4().simple());
                 write_json(&path, &id)?;
                 Ok(id)
             }
@@ -358,15 +553,55 @@ impl Engine {
         }
     }
 
-    fn spawn(&self, executable: &Path) -> Result<Snapshot, Failure> {
+    /// Folder-safe form of the configured game source directory name.
+    fn game_slug(&self) -> String {
+        let raw = self
+            .0
+            .game
+            .source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("game");
+        let slug: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches('-').to_string();
+        if slug.is_empty() {
+            "game".into()
+        } else {
+            slug
+        }
+    }
+
+    fn spawn(&self, prepared: &Prepared) -> Result<Snapshot, Failure> {
+        if let Some(port) = prepared.player_port {
+            TcpListener::bind(player_addr(port)).map_err(|error| {
+                if error.kind() == io::ErrorKind::AddrInUse {
+                    Failure::Config("Yuzu player port is already in use")
+                } else {
+                    Failure::Io(error)
+                }
+            })?;
+        }
         let log_path = self.session().join("engine.log");
         let log = File::create(&log_path)?;
-        let game_data = self.session().join("xdg-data");
-        fs::create_dir_all(&game_data)?;
-        let mut child = Command::new(executable)
+        let mut command = Command::new(&prepared.executable);
+        if prepared.bridged {
+            let game_data = self.session().join("xdg-data");
+            fs::create_dir_all(&game_data)?;
+            command.env("XDG_DATA_HOME", game_data);
+        }
+        let mut child = command
+            .args(&prepared.arguments)
             .current_dir(self.session())
-            .env("LILYCO_BLACKSOULS_SESSION", self.session())
-            .env("XDG_DATA_HOME", game_data)
+            .env("LILYCO_GAME_SESSION", self.session())
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -375,6 +610,9 @@ impl Engine {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
+        }
+        if !prepared.bridged {
+            return self.track_external(child, log_path, prepared.player_port);
         }
         let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);
         while Instant::now() < deadline {
@@ -395,6 +633,109 @@ impl Engine {
         let _ = child.wait();
         Err(Failure::Timeout(log_path))
     }
+
+    fn track_external(
+        &self,
+        mut child: Child,
+        log_path: PathBuf,
+        port: Option<u16>,
+    ) -> Result<Snapshot, Failure> {
+        if let Some(port) = port {
+            let deadline = Instant::now() + Duration::from_millis(self.0.limits.start_timeout_ms);
+            loop {
+                if child.try_wait()?.is_some() {
+                    return Err(Failure::Exited(log_path));
+                }
+                if player_ready(port) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Failure::Timeout(log_path));
+                }
+                thread::sleep(POLL);
+            }
+        } else {
+            // A window-only process has no readiness endpoint. Detect an immediate crash.
+            thread::sleep(Duration::from_millis(600));
+            if child.try_wait()?.is_some() {
+                return Err(Failure::Exited(log_path));
+            }
+        }
+        let pid = child.id();
+        let mut tracked = self
+            .1
+            .lock()
+            .map_err(|_| io::Error::other("engine process lock"))?;
+        *tracked = Some(child);
+        drop(tracked);
+        let weak = Arc::downgrade(&self.1);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(300));
+            let Some(shared) = weak.upgrade() else { break };
+            let Ok(mut tracked) = shared.lock() else {
+                break;
+            };
+            let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) else {
+                break;
+            };
+            if child.try_wait().is_ok_and(|result| result.is_some()) {
+                break;
+            }
+        });
+        self.external_snapshot(pid)
+    }
+
+    fn stop_child(&self, pid: u32) -> Result<bool, Failure> {
+        let mut tracked = self
+            .1
+            .lock()
+            .map_err(|_| io::Error::other("engine process lock"))?;
+        let Some(child) = tracked.as_mut().filter(|child| child.id() == pid) else {
+            return Ok(false);
+        };
+        platform::stop_child(child)?;
+        Ok(true)
+    }
+}
+
+fn player_addr(port: u16) -> SocketAddr {
+    ([127, 0, 0, 1], port).into()
+}
+
+fn player_ready(port: u16) -> bool {
+    let timeout = Duration::from_millis(150);
+    let response = (|| -> io::Result<Vec<u8>> {
+        let mut stream = TcpStream::connect_timeout(&player_addr(port), timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        )?;
+        let mut response = Vec::new();
+        stream.take(1024).read_to_end(&mut response)?;
+        Ok(response)
+    })();
+    response.is_ok_and(|response| {
+        let Ok(response) = std::str::from_utf8(&response) else {
+            return false;
+        };
+        let Some((headers, body)) = response.split_once("\r\n\r\n") else {
+            return false;
+        };
+        headers
+            .lines()
+            .next()
+            .is_some_and(|line| line.split_whitespace().nth(1) == Some("200"))
+            && serde_json::from_str::<PlayerHealth>(body).is_ok_and(|health| health.ok)
+    })
+}
+
+#[derive(Deserialize)]
+struct PlayerHealth {
+    ok: bool,
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {

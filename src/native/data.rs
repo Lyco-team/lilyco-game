@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::engine::Failure;
+use crate::rgss::Version;
 
 const BROWSE_LIMIT: usize = 100;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -16,6 +17,7 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Catalog {
     root: PathBuf,
+    rtp: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -46,9 +48,18 @@ pub struct Slice<T> {
 }
 
 impl Catalog {
+    #[allow(dead_code)]
     pub fn new(root: &Path) -> Result<Self, Failure> {
+        Self::with_rtp(root, None)
+    }
+
+    /// A game ships its own art and audio but borrows the shared runtime assets
+    /// from the engine's package. Those files are addressed with an "rtp/"
+    /// prefix, which is resolved against the package instead of the game.
+    pub fn with_rtp(root: &Path, rtp: Option<&Path>) -> Result<Self, Failure> {
         Ok(Self {
             root: fs::canonicalize(root)?,
+            rtp: rtp.map(fs::canonicalize).transpose()?,
         })
     }
 
@@ -59,7 +70,9 @@ impl Catalog {
     pub fn data(&self) -> Result<Vec<Item>, Failure> {
         let mut found = Vec::new();
         self.walk(&self.root.join("Data"), &mut found, |path| {
-            path.extension().is_some_and(|ext| ext == "rvdata2")
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(Version::is_data_extension)
         })?;
         found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
@@ -84,7 +97,10 @@ impl Catalog {
     pub fn records(&self, request: Records) -> Result<Slice<Value>, Failure> {
         let file = self.resolve(&request.file)?;
         if !file.starts_with(self.root.join("Data"))
-            || !file.extension().is_some_and(|ext| ext == "rvdata2")
+            || !file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(Version::is_data_extension)
             || fs::metadata(&file)?.len() > MAX_FILE
         {
             return Err(Failure::Config(
@@ -96,7 +112,14 @@ impl Catalog {
             .map_err(|_| Failure::Config("could not parse this Ruby Marshal data file"))?;
         let offset = request.offset.unwrap_or(0);
         // Script bodies are compressed byte strings. The records show their metadata.
-        let scripts = request.file == "Data/Scripts.rvdata2";
+        let scripts = Path::new(&request.file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("Scripts.rxdata")
+                    || name.eq_ignore_ascii_case("Scripts.rvdata")
+                    || name.eq_ignore_ascii_case("Scripts.rvdata2")
+            });
         match value {
             Ruby::Array(values) => {
                 let total = values.len();
@@ -131,34 +154,28 @@ impl Catalog {
     }
 
     pub fn asset(&self, path: &str) -> Result<PathBuf, Failure> {
-        let path = self.resolve(path)?;
+        let (base, path) = match path.strip_prefix("rtp/") {
+            Some(rest) => (
+                self.rtp
+                    .as_deref()
+                    .ok_or(Failure::Config("this game has no runtime package"))?,
+                rest,
+            ),
+            None => (self.root.as_path(), path),
+        };
+        let file = resolve_in(base, path)?;
         if ["Graphics", "Audio", "Movies"]
             .iter()
-            .any(|name| path.starts_with(self.root.join(name)))
-            && media_type(&path).is_some()
+            .any(|name| file.starts_with(base.join(name)))
+            && media_type(&file).is_some()
         {
-            return Ok(path);
+            return Ok(file);
         }
         Err(Failure::Config("expected a supported game media file"))
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, Failure> {
-        if Path::new(path).components().count() < 2
-            || !Path::new(path)
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(Failure::Config("invalid game file path"));
-        }
-        let file = fs::canonicalize(self.root.join(path))?;
-        let section = Path::new(path)
-            .components()
-            .next()
-            .ok_or(Failure::Config("missing asset section"))?;
-        if !file.starts_with(self.root.join(section.as_os_str())) || !file.is_file() {
-            return Err(Failure::Config("game file is outside its declared section"));
-        }
-        Ok(file)
+        resolve_in(&self.root, path)
     }
 
     fn walk(
@@ -192,6 +209,25 @@ impl Catalog {
         }
         Ok(())
     }
+}
+
+fn resolve_in(base: &Path, path: &str) -> Result<PathBuf, Failure> {
+    if Path::new(path).components().count() < 2
+        || !Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(Failure::Config("invalid game file path"));
+    }
+    let file = fs::canonicalize(base.join(path))?;
+    let section = Path::new(path)
+        .components()
+        .next()
+        .ok_or(Failure::Config("missing asset section"))?;
+    if !file.starts_with(base.join(section.as_os_str())) || !file.is_file() {
+        return Err(Failure::Config("game file is outside its declared section"));
+    }
+    Ok(file)
 }
 
 fn slice<T>(items: Vec<T>, offset: usize) -> Slice<T> {

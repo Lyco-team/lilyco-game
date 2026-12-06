@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "lilyco-game"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "alox-48",
  "async-stream",

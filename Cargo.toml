@@ -1,11 +1,16 @@
 [package]
 name = "lilyco-game"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 description = "Lilyco tools for local RPG Maker games, with CLI, MCP and a browser console"
 repository = "https://github.com/Lyco-team/lilyco-game"
+
+[lib]
+name = "lilyco_game"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "lgame"

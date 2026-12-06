@@ -1,4 +1,4 @@
-module LilycoBlackSouls
+module LilycoGame
   module Live
     extend self
 
@@ -23,14 +23,20 @@ module LilycoBlackSouls
       @next_frame = now + 1
     end
 
+    # A reader signals interest either by holding an exclusive flock on the
+    # lock file (the desktop server does that) or by leaving a plain marker
+    # file behind (Android has no shared lock family with the game process, so
+    # its in-app server drops a marker instead).
     def requested?(name)
+      marker = File.join(ROOT, name.sub(/\.lock\z/, '.on'))
+      return true if File.exist?(marker)
       path = File.join(ROOT, name)
       return false unless File.exist?(path)
       File.open(path, File::RDWR) { |file| !file.flock(File::LOCK_EX | File::LOCK_NB) }
     end
 
     def update_observation
-      unless requested?('live-state.lock') && SceneManager.scene
+      unless requested?('live-state.lock') && LilycoCompat.scene
         @observation = nil
         remove_file(OBSERVATION)
         return
@@ -43,11 +49,11 @@ module LilycoBlackSouls
       return if comparable == @observation
 
       @observation = comparable
-      LilycoBlackSouls.publish(OBSERVATION, next_state)
+      LilycoGame.publish(OBSERVATION, next_state)
     end
 
     def update_frame
-      unless requested?('live-frame.lock') && SceneManager.scene
+      unless requested?('live-frame.lock') && LilycoCompat.scene
         @last_pixels = nil
         remove_file(FRAME)
         return
