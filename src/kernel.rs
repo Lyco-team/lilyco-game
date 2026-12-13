@@ -340,6 +340,8 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
+    static FFI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn write_game(root: &Path, title: &str) {
         std::fs::create_dir_all(root.join("Data")).unwrap();
         std::fs::write(
@@ -357,6 +359,7 @@ mod tests {
 
     #[test]
     fn probes_a_vx_ace_game() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap();
         let area = tempfile::tempdir().unwrap();
         write_game(area.path(), "Test");
         let path = CString::new(area.path().to_str().unwrap()).unwrap();
@@ -365,6 +368,7 @@ mod tests {
 
     #[test]
     fn refuses_a_folder_that_is_not_a_game() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap();
         let area = tempfile::tempdir().unwrap();
         let path = CString::new(area.path().to_str().unwrap()).unwrap();
         assert_eq!(unsafe { lyco_game_probe(path.as_ptr()) }, 0);
@@ -372,7 +376,10 @@ mod tests {
 
     #[test]
     fn explains_a_missing_path_through_the_error_buffer() {
-        let path = CString::new("/nonexistent/lilyco-game-kernel").unwrap();
+        let _guard = FFI_TEST_LOCK.lock().unwrap();
+        let area = tempfile::tempdir().unwrap();
+        let missing = area.path().join("missing-game");
+        let path = CString::new(missing.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { lyco_game_probe(path.as_ptr()) }, -2);
         let mut buffer = vec![0i8; 256];
         let written = unsafe { lyco_game_last_error(buffer.as_mut_ptr(), buffer.len()) };
@@ -383,6 +390,7 @@ mod tests {
 
     #[test]
     fn boots_a_game_into_json() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap();
         let area = tempfile::tempdir().unwrap();
         write_game(area.path(), "Kernel Test");
         let output = area.path().join("report.json");
@@ -400,6 +408,7 @@ mod tests {
 
     #[test]
     fn boots_a_folder_without_a_script_table_with_an_error() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap();
         let area = tempfile::tempdir().unwrap();
         let output = area.path().join("report.json");
         let game = CString::new(area.path().to_str().unwrap()).unwrap();
